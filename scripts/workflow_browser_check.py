@@ -10,11 +10,11 @@ with sync_playwright() as playwright:
     browser=playwright.chromium.launch(headless=True)
     page=browser.new_page(viewport={'width':1920,'height':1080})
     errors=[]
-    scan={'absolute_paths':[], 'personal_host_markers':[], 'forbidden_claims':[], 'unexpected_email_domains':[]}
+    scan={'absolute_paths':[], 'personal_contact_markers':[], 'forbidden_claims':[], 'unexpected_email_domains':[]}
     def capture(name):
         page.screenshot(path=str(OUTPUT/name))
         text=page.locator('body').inner_text()+' '+str(page.locator('input:not([type=password])').evaluate_all('(inputs)=>inputs.map(input=>input.value).join(" ")'))
-        for key,pattern in [('absolute_paths',r'/Users/|/private/|/home/|[A-Z]:\\'),('personal_host_markers',r'fexreddin|celilov'),('forbidden_claims',r'time saved|money saved|\bROI\b|vector store|return on investment')]:
+        for key,pattern in [('absolute_paths',r'/Users/|/private/|/home/|[A-Z]:\\'),('personal_contact_markers',r'\b[A-Za-z0-9._%+-]+@gmail\.com\b'),('forbidden_claims',r'time saved|money saved|\bROI\b|vector store|return on investment')]:
             if re.search(pattern,text,re.I):scan[key].append(name)
         for address in re.findall(r'[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}',text,re.I):
             if not address.endswith(('@example.test','@local.invalid')):scan['unexpected_email_domains'].append(name)

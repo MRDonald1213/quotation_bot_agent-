@@ -12,7 +12,7 @@ class ConfigurationError(FreightAgentError):
 
 
 class ModelUnavailableError(FreightAgentError):
-    """Ollama unreachable / model missing. Never falls back to a cloud model."""
+    """The explicitly configured model provider is unreachable or cannot serve the model."""
 
     exit_code = 3
 

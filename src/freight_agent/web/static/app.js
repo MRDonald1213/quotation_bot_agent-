@@ -19,11 +19,66 @@ const toasts = document.getElementById("toast");
 const state = {
   review: null,
   status: null,
+  session: null,
   dirty: false,
   busy: new Set(),
   watched: null,
   supplierPreview: null,
 };
+
+async function refreshSession() {
+  try {
+    state.session = await api.get("/api/session");
+  } catch {
+    state.session = {authenticated: false, role: null, gmail_send_enabled: false};
+  }
+  window.freightSession = state.session;
+  if (!state.session.authenticated && state.session.demo) {
+    location.href = "/login";
+    return;
+  }
+  applyReviewerUi();
+}
+
+function applyReviewerUi() {
+  const reviewer = state.session?.role === "reviewer";
+  const readOnly = reviewer || state.session?.public_demo_mode;
+  document.body.dataset.role = reviewer ? "reviewer" : "admin";
+  let banner = document.getElementById("reviewer-access-banner");
+  if (reviewer && !banner) {
+    banner = document.createElement("div");
+    banner.id = "reviewer-access-banner";
+    banner.className = "alert alert-info reviewer-access-banner";
+    banner.setAttribute("role", "status");
+    banner.textContent = "Reviewer preview · Read-only access. You can explore quotations, compare records, and ask the assistant.";
+    view.parentElement.insertBefore(banner, view);
+  } else if (!reviewer) {
+    banner?.remove();
+  }
+  if (!readOnly) return;
+
+  const safeControls = "[data-reviewer-allowed], [role='tab'], [data-quote-filter], [data-question], #close-assistant";
+  document.querySelectorAll("#view form:not([data-reviewer-allowed]), #assistant-drawer form:not([data-reviewer-allowed])")
+    .forEach(form => { form.hidden = true; form.style.setProperty("display", "none", "important"); });
+  document.querySelectorAll("#view button, #view input[type='submit'], #view input[type='button'], #assistant-drawer button")
+    .forEach(control => {
+      if (!control.matches(safeControls)) {
+        control.hidden = true;
+        control.style.setProperty("display", "none", "important");
+      }
+    });
+  document.querySelectorAll("#view a[href^='mailto:']").forEach(link => {
+    link.hidden = true;
+    link.style.setProperty("display", "none", "important");
+  });
+  document.querySelectorAll("#view .mailbox-link-reply, #view [data-reply-quotation]").forEach(control => {
+    control.hidden = true;
+    control.style.setProperty("display", "none", "important");
+  });
+}
+
+const reviewerUiObserver = new MutationObserver(() => applyReviewerUi());
+reviewerUiObserver.observe(document.body, {childList: true, subtree: true});
 
 const PAGES = {
   quotations: {title:"Quotations", guide:"Review quotations, missing information and next actions."},
@@ -408,11 +463,13 @@ async function refreshStatus() {
     return;
   }
   const s = state.status;
-  const modelLine = !s.ollama.reachable
-    ? `<div class="line bad"><span class="dot bad"></span> Local model is offline</div>`
-    : s.ollama.model_installed === false
-      ? `<div class="line warn"><span class="dot warn"></span> ${esc(s.ollama.model)} is not installed</div>`
-      : `<div class="line"><span class="dot ok"></span> ${esc(s.ollama.model || "local model")}</div>`;
+  const model = s.model || s.ollama || {};
+  const provider = model.provider === "openai_compatible" ? "OpenAI-compatible endpoint" : "Ollama";
+  const modelLine = !model.reachable
+    ? `<div class="line bad"><span class="dot bad"></span> ${esc(provider)} unavailable</div>`
+    : model.model_installed === false
+      ? `<div class="line warn"><span class="dot warn"></span> ${esc(model.model)} is not listed by ${esc(provider)}</div>`
+      : `<div class="line"><span class="dot ok"></span> ${esc(model.model || "Model not configured")} · ${esc(provider)}</div>`;
   host.innerHTML =
     modelLine +
     `<div class="line"><span class="dot ${s.database.initialized ? "ok" : "warn"}"></span> Database ${s.database.initialized ? "ready" : "needs init"}</div>` +
@@ -429,7 +486,6 @@ async function refreshDraftCount() {
       api.get("/api/drafts"),
     ]);
     const localPending = localDrafts.filter((draft) =>
-      draft.id === draft.question_set_id &&
       ["draft", "approved"].includes(draft.status) &&
       !drafts.some((item) => item.clarification_turn_id === draft.id),
     ).length;
@@ -464,6 +520,9 @@ function markActive(page) {
 async function route() {
   const routeEpoch = (window.freightRouteEpoch || 0) + 1;
   window.freightRouteEpoch = routeEpoch;
+  await refreshSession();
+  if (window.freightRouteEpoch !== routeEpoch) return;
+  if (state.session?.demo && !state.session.authenticated) return;
   const oauthMarker = (location.hash || "").includes("gmail_error=") || (location.hash || "").includes("gmail_connected=");
   if (oauthMarker) {
     const queryText = (location.hash.split("?")[1] || "");

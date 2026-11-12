@@ -211,11 +211,12 @@ def payload(row: DestinationProposalRow, database: SupplierDatabaseRow, intake: 
         **json.loads(row.result_json)}
 
 
-def list_proposals(settings: Settings) -> list[dict]:
+def list_proposals(settings: Settings, *, refresh_routes: bool = True) -> list[dict]:
     # Keep the dashboard's schema-current indicator honest even when the first
     # page opened after an upgrade is Quotations rather than Supplier settings.
-    from .supplier_workflow import route_databases
-    route_databases(settings, "")
+    if refresh_routes:
+        from .supplier_workflow import route_databases
+        route_databases(settings, "")
     with get_session(settings) as session:
         rows = session.execute(
             select(DestinationProposalRow, SupplierDatabaseRow, IntakeItemRow)

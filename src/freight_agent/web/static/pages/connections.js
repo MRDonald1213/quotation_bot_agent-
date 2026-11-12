@@ -1,11 +1,15 @@
 window.ConnectionsPage = async function() {
   view.className = "supplier-work";
   skeleton();
+  const publicDemo = !!window.freightSession?.public_demo_mode;
+  const gmailRequest = publicDemo
+    ? Promise.resolve({accounts: [], automatic_status: "disabled for public demo", stored_authorisation: false})
+    : WorkspacePages.request("/api/gmail/status");
   const [databases, gmailStatus] = await Promise.all([
     WorkspacePages.request("/api/supplier-databases"),
-    WorkspacePages.request("/api/gmail/status"),
+    gmailRequest,
   ]);
-  WorkspacePages.heading("Connections", "One supplier master stores supplier profiles and every quotation. Gmail receives offers and sends drafts only after your approval.");
+  WorkspacePages.heading("Connections", publicDemo ? "Synthetic supplier data for the public reviewer workspace." : "One supplier master stores supplier profiles and every quotation. Gmail receives offers and sends drafts only after your approval.");
   if (databases === null) {
     view.innerHTML = '<div class="alert alert-error">The supplier master service is not available.</div>';
     return;
@@ -26,10 +30,10 @@ window.ConnectionsPage = async function() {
   view.innerHTML = `<p id="workspace-notice" role="status" aria-live="polite"></p>
     <div class="grid gap-4 lg:grid-cols-2">${masterCard}
       <section class="card bg-base-100 border border-base-300 shadow-sm"><div class="card-body">
-        <div class="flex items-start justify-between gap-3"><div><p class="text-xs uppercase tracking-wide opacity-60">Communication channel</p><h2 class="card-title">Gmail</h2></div><span class="badge ${connected.length?'badge-success':'badge-ghost'}">${connected.length?'Connected':'Disconnected'}</span></div>
-        <p>Incoming quotation messages are classified, parsed, and extracted automatically. Supplier messages remain local drafts until you explicitly approve and send them.</p>
+        <div class="flex items-start justify-between gap-3"><div><p class="text-xs uppercase tracking-wide opacity-60">Communication channel</p><h2 class="card-title">Gmail</h2></div><span class="badge ${publicDemo?'badge-ghost':connected.length?'badge-success':'badge-ghost'}">${publicDemo?'Disabled in public demo':connected.length?'Connected':'Disconnected'}</span></div>
+        <p>${publicDemo?'Live mailbox access is disabled. Judges can safely review the synthetic quotation workspace.':'Incoming quotation messages are classified, parsed, and extracted automatically. Supplier messages remain local drafts until you explicitly approve and send them.'}</p>
         <p>Synchronization: ${esc(gmailStatus.automatic_status||"stopped")}${gmailStatus.last_successful_sync_at?` · Last sync ${esc(when(gmailStatus.last_successful_sync_at))}`:""}</p>
-        <div class="card-actions justify-end">${connected.map(account=>`<button class="btn btn-outline" data-disconnect-gmail="${esc(account.id)}">Disconnect ${esc(account.email)}</button>`).join("")||`<button class="btn btn-primary" id="connect-gmail">${gmailStatus.stored_authorisation?'Reconnect Gmail':'Connect Gmail'}</button>`}<a class="btn btn-ghost" href="#/inbox">Open mailbox</a></div>
+        <div class="card-actions justify-end">${publicDemo?'':connected.map(account=>`<button class="btn btn-outline" data-disconnect-gmail="${esc(account.id)}">Disconnect ${esc(account.email)}</button>`).join("")||`<button class="btn btn-primary" id="connect-gmail">${gmailStatus.stored_authorisation?'Reconnect Gmail':'Connect Gmail'}</button>`}${publicDemo?'':`<a class="btn btn-ghost" href="#/inbox">Open mailbox</a>`}</div>
       </div></section>
     </div>`;
   document.getElementById("connect-gmail")?.addEventListener("click", event => WorkspacePages.run(event.target, async () => {

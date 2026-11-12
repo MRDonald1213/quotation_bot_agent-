@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,14 +13,41 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    """Configuration via environment or .env (spec §8). No remote LLM endpoints."""
+    """Configuration via environment or .env (spec §8)."""
 
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
     demo_login_enabled: bool = Field(default=True, validation_alias="DEMO_LOGIN_ENABLED")
+    public_demo_mode: bool = Field(default=False, validation_alias="PUBLIC_DEMO_MODE")
     gmail_background_enabled: bool = Field(default=True, validation_alias="GMAIL_BACKGROUND_ENABLED")
+    admin_username: str = Field(default="", validation_alias="ADMIN_USERNAME")
+    admin_password: str = Field(default="", validation_alias="ADMIN_PASSWORD")
+    reviewer_username: str = Field(default="", validation_alias="REVIEWER_USERNAME")
+    reviewer_password: str = Field(default="", validation_alias="REVIEWER_PASSWORD")
+    enable_gmail_send: bool = Field(default=False, validation_alias="ENABLE_GMAIL_SEND")
+    ngrok_authtoken: str = Field(default="", validation_alias="NGROK_AUTHTOKEN")
+    ngrok_domain: str = Field(default="", validation_alias="NGROK_DOMAIN")
+
+    llm_model: str = Field(
+        default="",
+        validation_alias="LLM_MODEL",
+        description="OpenAI-compatible model identifier used when a model API key is present.",
+    )
+    openai_model: str = Field(default="", validation_alias="OPENAI_MODEL")
+    llm_base_url: str = Field(
+        default="",
+        validation_alias="LLM_BASE_URL",
+        description="OpenAI-compatible API base URL, used when a model API key is present.",
+    )
+    openai_base_url: str = Field(default="", validation_alias="OPENAI_BASE_URL")
+    llm_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="LLM_API_KEY",
+        description="Server-side API key for an OpenAI-compatible provider. Never returned by the API.",
+    )
+    openai_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="OPENAI_API_KEY")
 
     ollama_base_url: str = Field(
         default="http://localhost:11434/v1",
@@ -40,6 +69,10 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=2, ge=0, le=5, validation_alias="LLM_MAX_RETRIES")
     workspace_dir: Path = Field(default=Path("./data/workspace"), validation_alias="WORKSPACE_DIR")
     database_url: str = Field(default="sqlite:///./data/freight.db", validation_alias="DATABASE_URL")
+    supplier_master_csv_path: Path = Field(
+        default=Path("mock_data/Supplier_Master_Database.csv"),
+        validation_alias="SUPPLIER_MASTER_CSV_PATH",
+    )
     fx_rates_json: str = Field(
         default="{}", validation_alias="FX_RATES_JSON",
         description='Explicit FX rates for comparison only, e.g. '
@@ -62,6 +95,30 @@ class Settings(BaseSettings):
         default=30, ge=1, validation_alias="GMAIL_BACKFILL_DAYS",
         description="Initial Gmail historical backfill window in days.",
     )
+
+    @property
+    def active_llm_provider(self) -> Literal["ollama", "openai_compatible"]:
+        """Use remote mode only when an OpenAI-compatible API key is configured."""
+        return "openai_compatible" if self.active_llm_api_key else "ollama"
+
+    @property
+    def active_llm_api_key(self) -> str:
+        return (self.llm_api_key.get_secret_value().strip()
+                or self.openai_api_key.get_secret_value().strip())
+
+    @property
+    def active_llm_model(self) -> str:
+        """Select remote model settings only when a remote model API key is present."""
+        if self.active_llm_provider == "openai_compatible":
+            return self.llm_model.strip() or self.openai_model.strip()
+        return self.ollama_model.strip()
+
+    @property
+    def active_llm_base_url(self) -> str:
+        """Select remote endpoint settings only when a remote model API key is present."""
+        if self.active_llm_provider == "openai_compatible":
+            return (self.llm_base_url.strip() or self.openai_base_url.strip()).rstrip("/")
+        return self.ollama_base_url.strip().rstrip("/")
 
     @property
     def project_credentials_path(self) -> Path:
@@ -89,6 +146,11 @@ class Settings(BaseSettings):
             return Path(raw).resolve()
         return Path(self.database_url).resolve()
 
+    @property
+    def project_supplier_master_csv_path(self) -> Path:
+        path = self.supplier_master_csv_path.expanduser()
+        return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -96,8 +158,34 @@ def get_settings() -> Settings:
 
 
 def is_local_endpoint(base_url: str) -> bool:
-    """MVP keeps inference local: only localhost/Unix-style local Ollama endpoints."""
+    """Return whether a model endpoint host is a local network alias used by Ollama."""
     from urllib.parse import urlparse
 
     host = (urlparse(base_url).hostname or "").lower()
     return host in {"localhost", "127.0.0.1", "::1", "host.docker.internal", "ollama"}
+
+
+def validate_llm_settings(settings: Settings) -> None:
+    """Validate only the selected provider's settings; never include secrets in errors."""
+    model = settings.active_llm_model
+    base_url = settings.active_llm_base_url
+    if not model:
+        if settings.active_llm_provider == "ollama":
+            raise ValueError("No model API key is configured; set OLLAMA_MODEL for local Ollama mode.")
+        raise ValueError("A model API key is configured; set LLM_MODEL or OPENAI_MODEL for remote mode.")
+
+    if not base_url:
+        if settings.active_llm_provider == "ollama":
+            raise ValueError("Set OLLAMA_BASE_URL for local Ollama mode.")
+        raise ValueError("A model API key is configured; set LLM_BASE_URL or OPENAI_BASE_URL for remote mode.")
+
+    parsed = urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("The configured model endpoint must be an absolute HTTP(S) URL.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Do not put credentials, query parameters, or fragments in the model endpoint URL.")
+
+    if settings.active_llm_provider == "ollama" and not is_local_endpoint(base_url):
+        raise ValueError("OLLAMA_BASE_URL must be local. Set a model API key and remote endpoint settings to use a remote provider.")
+    if settings.active_llm_provider == "openai_compatible" and not is_local_endpoint(base_url) and parsed.scheme != "https":
+        raise ValueError("Remote OpenAI-compatible endpoints must use HTTPS to protect document contents and credentials.")

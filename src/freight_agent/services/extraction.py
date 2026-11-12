@@ -198,7 +198,7 @@ def extract_and_store_quote(settings: Settings, intake_id: str, dry_run: bool = 
             comparison_status=ComparisonStatus.needs_review if cleaned.fields_requiring_review
             else ComparisonStatus.comparable,
             assumptions=cleaned.assumptions,
-            model_name=settings.ollama_model,
+            model_name=settings.active_llm_model,
             prompt_version=prompts.PROMPT_VERSION,
             processed_at=datetime.now(timezone.utc).replace(microsecond=0),
         )
@@ -314,7 +314,7 @@ def extract_and_store_quote(settings: Settings, intake_id: str, dry_run: bool = 
                                        action="created_from_intake" if existing_quote is None
                                        else f"reprocessed_from_intake_v{quote.version}",
                                        details_json=json.dumps({
-                                           "intake_item_id": str(item.id), "model": settings.ollama_model,
+                                           "intake_item_id": str(item.id), "model": settings.active_llm_model,
                                            "prompt_version": prompts.PROMPT_VERSION,
                                            "readiness": str(analysis.comparison_readiness)})))
 

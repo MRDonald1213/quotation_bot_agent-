@@ -210,8 +210,8 @@ def test_v8_migration_preserves_quotation_and_evidence(settings,quote):
             session.execute(text(f'ALTER TABLE supplier_email_drafts DROP COLUMN {column}'))
         session.execute(text('DELETE FROM schema_version WHERE version>=9'))
         session.commit()
-        assert init_schema(session)==['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15']
-        assert schema_status(session)==(True,15)
+        assert init_schema(session)==['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16']
+        assert schema_status(session)==(True,16)
         assert init_schema(session)==[]
     with with_session(settings) as repos:
         restored=repos.get_quotation(str(quote.id))

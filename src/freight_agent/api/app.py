@@ -1,13 +1,14 @@
-"""Local FastAPI backend for the Freight AI Agent web app.
+"""FastAPI backend for the Freight AI Agent web app.
 
 Every route is a thin wrapper around an existing service or repository call: the
 workflows, validation, transactions and audit trail stay exactly where the CLI has
-them. The server binds to 127.0.0.1 and the browser is never allowed to talk to
-Ollama directly.
+them. The server owns model-provider access; the browser never receives provider
+credentials or calls the model endpoint directly.
 """
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import threading
 import time
@@ -21,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from ..config import Settings, is_local_endpoint
+from ..config import Settings
 from ..domain.enums import ShipmentStatus
 from ..domain.models import WorkspaceAction, ComparisonQuery
 from ..domain.exceptions import (ConfigurationError, DatabaseError, DocumentParsingError,
@@ -43,6 +44,22 @@ STATUS_CODES: dict[type, int] = {
     DocumentParsingError: 415,
 }
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # transport ceiling; the configured parser limit is stricter
+_LOCAL_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|private|var|Volumes|opt|mnt|root|workspace|data|etc|srv|usr/local|Applications|System)/)[^\s\"'<>]+"
+)
+
+
+def _mask_local_paths(value: Any) -> Any:
+    """Remove host filesystem locations before values leave the API."""
+    if isinstance(value, dict):
+        return {key: _mask_local_paths(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_mask_local_paths(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_local_paths(item) for item in value)
+    if not isinstance(value, str):
+        return value
+    return _LOCAL_PATH_RE.sub("[local path hidden]", value)
 
 
 def _upload_limit(settings: Settings) -> int:
@@ -128,14 +145,54 @@ def create_app(settings: Settings) -> FastAPI:
             from urllib.parse import urlparse
             if origin and urlparse(origin).netloc != request.url.netloc:
                 return JSONResponse(status_code=403, content={"ok": False, "error": "cross-origin request refused"})
+        if settings.public_demo_mode and request.url.path.startswith("/api/gmail/") and not (
+            request.method.upper() == "GET" and request.url.path == "/api/gmail/inbox"
+        ):
+            return JSONResponse(status_code=403, content={
+                "ok": False, "error": "Live Gmail access is disabled for the public demo.",
+            })
         public = {"/login", "/api/login", "/api/session", "/health"}
         if settings.demo_login_enabled and request.url.path not in public and not request.url.path.startswith("/static/"):
-            expiry = app.state.sessions.get(request.cookies.get("freight_session"), 0)
+            active_session = app.state.sessions.get(request.cookies.get("freight_session"))
+            expiry = active_session.get("expires_at", 0) if isinstance(active_session, dict) else 0
             if expiry < time.time():
                 if request.url.path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Please sign in"})
                 return RedirectResponse("/login", status_code=303)
+            role = active_session.get("role", "admin")
+            request.state.role = role
+            reviewer_safe_posts = {
+                "/api/workspace/comparison",
+                "/api/supplier-agent/chat",
+                "/api/supplier-intelligence/query",
+                "/api/logout",
+            }
+            if role == "reviewer" and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+                if not (request.method.upper() == "POST" and request.url.path in reviewer_safe_posts):
+                    return JSONResponse(status_code=403, content={
+                        "ok": False,
+                        "error": "Reviewer access is read-only. This action is reserved for the administrator.",
+                    })
+            if role == "reviewer" and request.url.path == "/api/gmail/oauth/callback":
+                return JSONResponse(status_code=403, content={
+                    "ok": False, "error": "Gmail authorization is reserved for the administrator.",
+                })
+        else:
+            request.state.role = "admin"
         response = await call_next(request)
+        if (request.url.path.startswith("/api/")
+                and "application/json" in response.headers.get("content-type", "")
+                and response.status_code not in {204, 304}):
+            from starlette.concurrency import iterate_in_threadpool
+            try:
+                body = b"".join([chunk async for chunk in response.body_iterator])
+                payload = json.loads(body)
+                safe_payload = _mask_local_paths(payload)
+                encoded = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                response.body_iterator = iterate_in_threadpool(iter([encoded]))
+                response.headers["content-length"] = str(len(encoded))
+            except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+                pass
         if request.url.path.startswith("/api/") or request.url.path.startswith("/static/"):
             # A cached copy would show the old pipeline state, or old UI after the app updates itself.
             response.headers["Cache-Control"] = "no-store"
@@ -162,18 +219,45 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/session")
     def session_status(request: Request):
-        return {"authenticated": not settings.demo_login_enabled or app.state.sessions.get(request.cookies.get("freight_session"), 0) > time.time(),
+        current = app.state.sessions.get(request.cookies.get("freight_session"))
+        authenticated = not settings.demo_login_enabled or (
+            isinstance(current, dict) and current.get("expires_at", 0) > time.time()
+        )
+        return {"authenticated": authenticated,
+                "role": current.get("role") if authenticated and isinstance(current, dict) else ("admin" if not settings.demo_login_enabled else None),
+                "gmail_send_enabled": settings.enable_gmail_send,
+                "public_demo_mode": settings.public_demo_mode,
                 "demo": settings.demo_login_enabled}
 
     @app.post("/api/login")
     def login(body: dict[str, Any], response: Response):
         from secrets import compare_digest
-        if not (compare_digest(str(body.get("username", "")).encode(), b"admin") and compare_digest(str(body.get("password", "")).encode(), b"1234")):
+        username = str(body.get("username", ""))
+        password = str(body.get("password", ""))
+        role = None
+        configured_admin = bool(settings.admin_username and settings.admin_password)
+        is_configured_admin = configured_admin and (
+            compare_digest(username.encode(), settings.admin_username.encode())
+            and compare_digest(password.encode(), settings.admin_password.encode())
+        )
+        is_local_demo_admin = (
+            not settings.public_demo_mode
+            and compare_digest(username.encode(), b"admin")
+            and compare_digest(password.encode(), b"1234")
+        )
+        if is_configured_admin or is_local_demo_admin:
+            role = "admin"
+        elif (settings.reviewer_username and settings.reviewer_password
+              and settings.reviewer_username != "admin"
+              and compare_digest(username.encode(), settings.reviewer_username.encode())
+              and compare_digest(password.encode(), settings.reviewer_password.encode())):
+            role = "reviewer"
+        if role is None:
             return JSONResponse(status_code=401, content={"error": "Incorrect username or password"})
         token = token_urlsafe(32)
-        app.state.sessions[token] = time.time() + 8 * 3600
+        app.state.sessions[token] = {"expires_at": time.time() + 8 * 3600, "role": role}
         response.set_cookie("freight_session", token, httponly=True, samesite="lax", max_age=8 * 3600)
-        return {"ok": True}
+        return {"ok": True, "role": role}
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response):
@@ -182,11 +266,16 @@ def create_app(settings: Settings) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/notifications")
-    def notifications():
+    def notifications(request: Request):
         from ..services.gmail_sync import gmail_inbox, queue_status
         from ..services.destination_proposals import list_proposals
-        messages = gmail_inbox(settings, 50)
-        queue = queue_status(settings)
+        if settings.public_demo_mode:
+            from ..services.demo_mailbox import list_public_demo_mailbox
+            messages = list_public_demo_mailbox(settings, 50)
+            queue = {"queued": 0, "reading": 0, "reading_message_id": None}
+        else:
+            messages = gmail_inbox(settings, 50)
+            queue = queue_status(settings)
         items = []
         labels = {"received":"Received", "queued":"Waiting to be read", "analyzing":"Reading now",
                   "draft_ready":"Ready for approval", "ready_for_approval":"Ready for approval",
@@ -199,7 +288,7 @@ def create_app(settings: Settings) -> FastAPI:
             if message["processing_status"] in {"not_a_quotation", "ignored"}: continue
             items.append({"id":"mail-"+message["id"], "time":message["created_at"],
                 "title":message["subject"] or "Incoming email", "status":labels.get(message["processing_status"], message["processing_status"].replace("_"," ").title()), "href":"#/inbox"})
-        for proposal in list_proposals(settings):
+        for proposal in list_proposals(settings, refresh_routes=getattr(request.state, "role", "admin") != "reviewer"):
             items.append({"id":"proposal-"+proposal["id"],"time":proposal.get("updated_at"),
                 "title":proposal["source_name"]+" · "+proposal["database_name"],
                 "status":labels.get(proposal["status"],proposal["status"].replace("_"," ").title()),
@@ -241,9 +330,9 @@ def create_app(settings: Settings) -> FastAPI:
         return {"items":sorted(items,key=lambda item:item["time"] or "",reverse=True)[:100],"queue":queue}
 
     @app.get("/api/destination-proposals")
-    def destination_proposals():
+    def destination_proposals(request: Request):
         from ..services.destination_proposals import list_proposals
-        return list_proposals(settings)
+        return list_proposals(settings, refresh_routes=getattr(request.state, "role", "admin") != "reviewer")
 
     @app.get("/api/destination-proposals/{proposal_id}")
     def destination_proposal(proposal_id: str):
@@ -344,7 +433,7 @@ def create_app(settings: Settings) -> FastAPI:
     # ------------------------------------------------------------------ status
     @app.get("/api/status")
     def status() -> dict[str, Any]:
-        from ..agents.model import check_ollama
+        from ..agents.model import check_model_provider
 
         session = get_session(settings)
         try:
@@ -352,12 +441,15 @@ def create_app(settings: Settings) -> FastAPI:
             initialized, version = schema_status(session)
         finally:
             session.close()
-        if not is_local_endpoint(settings.ollama_base_url):
-            ollama = {"reachable": False, "detail": "configured endpoint is not local; remote models are refused"}
-            models: list[str] = []
-        else:
-            reachable, detail, models = check_ollama(settings)
-            ollama = {"reachable": reachable, "detail": detail}
+        reachable, detail, models = check_model_provider(settings)
+        model_status = {
+            "provider": settings.active_llm_provider,
+            "reachable": reachable,
+            "detail": detail,
+            "model": settings.active_llm_model,
+            "model_installed": settings.active_llm_model in models if models else None,
+            "available_models": models,
+        }
         parsers = {}
         for name, module in (("pdf", "pypdf"), ("docx", "docx"), ("xlsx", "openpyxl")):
             try:
@@ -369,10 +461,14 @@ def create_app(settings: Settings) -> FastAPI:
             "backend": "ok",
             "database": {"url": "configured", "path": "configured",
                          "initialized": initialized, "schema_version": version},
-            "ollama": {**ollama, "model": settings.ollama_model, "base_url": settings.ollama_base_url,
-                       "model_installed": settings.ollama_model in models if models else None,
-                       "available_models": models},
+            "model": model_status,
+            # Retain the old status shape for clients that still consume it.
+            "ollama": model_status if settings.active_llm_provider == "ollama" else {
+                "provider": "ollama", "reachable": False, "detail": "Ollama is not selected.",
+                "model": settings.ollama_model, "model_installed": None, "available_models": [],
+            },
             "workspace": "configured",
+            "email_sending_enabled": settings.enable_gmail_send,
             "limits": {"max_file_size_mb": settings.max_file_size_mb,
                        "confidence_threshold": settings.classification_confidence_threshold,
                        "supported_extensions": sorted(SUPPORTED_EXTENSIONS)},
@@ -398,22 +494,23 @@ def create_app(settings: Settings) -> FastAPI:
                               category: str = Query(default=""), origin: str = Query(default=""),
                               destination: str = Query(default="")) -> dict[str, Any]:
         from ..services.supplier_intelligence import list_suppliers
-        return list_suppliers(query, service, mode, compliance, category, origin, destination)
+        return list_suppliers(query, service, mode, compliance, category, origin, destination,
+                              settings.project_supplier_master_csv_path)
 
     @app.post("/api/supplier-intelligence/query")
     def supplier_intelligence_query(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-        from ..services.supplier_intelligence import query
-        return query(str(body.get("question") or ""))
+        from ..services.assistant import answer_supplier_directory
+        return answer_supplier_directory(settings, str(body.get("question") or ""))
 
     @app.get("/api/supplier-intelligence/{supplier_id}")
     def supplier_intelligence_detail(supplier_id: str) -> dict[str, Any]:
         from ..services.supplier_intelligence import supplier_detail
-        return supplier_detail(supplier_id)
+        return supplier_detail(supplier_id, settings.project_supplier_master_csv_path)
 
     @app.get("/api/supplier-databases")
-    def supplier_databases() -> list[dict[str, Any]]:
+    def supplier_databases(request: Request) -> list[dict[str, Any]]:
         from ..services.supplier_databases import list_supplier_databases
-        return list_supplier_databases(settings)
+        return list_supplier_databases(settings, refresh_routes=getattr(request.state, "role", "admin") != "reviewer")
 
     @app.post("/api/supplier-databases/preview", status_code=200)
     async def supplier_database_preview(file: UploadFile = File(...)) -> dict[str, Any]:
@@ -740,7 +837,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/api/quotes/{quotation_id}/review/reject")
     def quote_reject(quotation_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-        quote = reject_review(settings, quotation_id, body.get("reason"))
+        quote = reject_review(settings, quotation_id, body.get("reason"), body.get("reason_code"))
         return {"ok": True, "review_status": str(quote.review_status),
                 "message": "marked not relevant; nothing was imported"}
 
@@ -785,9 +882,8 @@ def create_app(settings: Settings) -> FastAPI:
     # ------------------------------------------------------------------ drafts
     @app.get("/api/drafts")
     def drafts() -> list[dict[str, Any]]:
-        review = build_review(settings)
-        return [{**d, "shipment_id": s["id"], "shipment_reference": s["reference"]}
-                for s in review["shipments"] for d in s["drafts"]]
+        from ..services.clarification import list_clarification_drafts
+        return list_clarification_drafts(settings)
 
     @app.post("/api/drafts/{draft_id}/approve")
     def draft_approve(draft_id: str) -> dict[str, Any]:
@@ -795,6 +891,14 @@ def create_app(settings: Settings) -> FastAPI:
 
         draft = approve_draft(settings, draft_id)
         return {"ok": True, "status": str(draft.status), "message": f"approved: {draft.subject}"}
+
+    @app.post("/api/drafts/{draft_id}/mark-sent")
+    def draft_mark_sent(draft_id: str) -> dict[str, Any]:
+        from ..services.clarification import mark_draft_as_sent
+
+        draft = mark_draft_as_sent(settings, draft_id)
+        return {"ok": True, "status": str(draft.status),
+                "message": "Marked sent by the user. Delivery was not verified."}
 
     @app.post("/api/drafts/{draft_id}/export")
     def draft_export(draft_id: str, body: dict[str, Any] = Body(default={})) -> Response:
@@ -883,6 +987,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/gmail/inbox")
     def gmail_inbox(limit: int = Query(default=100, ge=1, le=100)) -> list[dict[str, Any]]:
+        if settings.public_demo_mode:
+            from ..services.demo_mailbox import list_public_demo_mailbox
+            return list_public_demo_mailbox(settings, limit)
         from ..services.gmail_sync import gmail_inbox
         return gmail_inbox(settings, limit)
 
@@ -999,6 +1106,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/api/supplier-email-drafts/{draft_id}/send")
     def supplier_email_draft_send(draft_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+        if not settings.enable_gmail_send:
+            return JSONResponse(status_code=403, content={"ok": False, "error": "Email sending is disabled for this deployment."})
         from ..services.gmail_send import send_approved_draft
         return send_approved_draft(settings, draft_id, str(body.get("confirmation") or ""),
                                    str(body.get("idempotency_key") or ""))

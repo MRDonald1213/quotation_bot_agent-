@@ -1,5 +1,18 @@
 # AI Freight Agent — local CLI + web app (Workflows A, B and C)
 
+## Competition submission
+
+- **Live demo:** [Open Freight AI Agent](https://pacifism-sister-camcorder.ngrok-free.dev/)
+- **Health check:** [Demo status](https://pacifism-sister-camcorder.ngrok-free.dev/health)
+- **Public source download:** [Download the complete code and submission archive](https://pacifism-sister-camcorder.ngrok-free.dev/static/source.zip)
+- **Public demo video:** [Watch the 30 fps demo](https://pacifism-sister-camcorder.ngrok-free.dev/static/demo.mp4)
+- **Judge setup, demo walkthrough, and local run guide:** [docs/JUDGE_SUBMISSION.md](docs/JUDGE_SUBMISSION.md)
+- **Presentation and demo video:** see the `submission/` folder.
+- **Complete source archive:** [Download the clean code and submission bundle](https://pacifism-sister-camcorder.ngrok-free.dev/static/source.zip). It contains the code, run documentation, slides, and video, without Git history, local databases, OAuth files, or environment secrets.
+- **Public code repository:** not published yet. The configured GitHub repository is private and its old Git history contains supplier contact addresses. Do not change that repository's visibility; publish the clean source archive to a new public repository instead. GitHub account authorization is not available in this workspace.
+
+Judge login details are shared separately and are deliberately omitted from this repository. The live reviewer account is read-only and uses synthetic quotations only.
+
 Local-first command-line application that imports freight quotation documents/emails,
 classifies them, extracts structured quotation data **with source evidence**, validates
 it, persists it to SQLite, and reports data gaps that block fair carrier comparison.
@@ -13,26 +26,24 @@ evidence persisted → gap analysis → CLI display of quote, confidence and gap
 ## Requirements
 
 - Python 3.11+
-- [Ollama](https://ollama.com) running locally with a tool-capable model
-  (e.g. `ollama pull qwen3.5`; check with `ollama list`). The model name is
-  **configuration, never hard-coded**. No cloud LLM fallback exists: if Ollama is
-  unreachable the app errors out with an actionable message.
+- A model endpoint: local Ollama is the default, or an explicitly configured
+  OpenAI-compatible Chat Completions endpoint. The provider and model are selected
+  through server environment variables; the application never silently switches providers.
 
 ## Installation
 
 ```bash
-cd freight-agent
 python3 -m pip install -e .
-cp .env.example .env          # then set OLLAMA_MODEL=<your installed model>
+cp .env.example .env          # configure a remote model key, or local OLLAMA_MODEL
 freight init                  # creates data/workspace, SQLite schema (versioned)
-freight health                # SQLite + Ollama + model + parser capability check
+freight health                # SQLite + selected model provider + parser capability check
 freight review                # local web app on http://127.0.0.1:8765/
 ```
 
 `pip install -e .` also installs the web stack (FastAPI, Uvicorn, python-multipart); the
-page itself needs no Node, no bundler and no internet access. Everything below works the
-same from the CLI or the browser — the web app is a second front door over these services,
-not a separate system.
+page itself needs no Node or bundler. With Ollama, inference can stay local; with a remote
+provider, the server sends model prompts and parsed quotation text to that explicitly
+configured endpoint. CLI and browser use the same provider and shared services.
 
 ## v2 Usage
 
@@ -56,15 +67,13 @@ Refresh tokens are stored only in the protected token file. Email sends require 
 ### 1. Clone and enter the repository
 
 ```bash
-git clone <repository-url>
-cd <repository-directory>/freight-agent
+git clone <public-repository-url>
+cd <public-repository>
 ```
 
-If you already have the repository locally, open a terminal in the repository root and run:
+Until the clean source archive has been published to a new public repository, download the archive linked above, extract it, then run the commands from the extracted repository root.
 
-```bash
-cd freight-agent
-```
+If you already cloned the repository, open a terminal at its root and continue with the environment setup below.
 
 ### 2. Create a local environment
 
@@ -79,14 +88,29 @@ cp .env.example .env
 
 On Windows PowerShell, activate the environment with `.venv\Scripts\Activate.ps1` instead.
 
-Configure `.env` with an Ollama model that is already installed locally:
+Provider selection is automatic. With no model API key, the application uses Ollama:
 
 ```dotenv
 OLLAMA_MODEL=<your-installed-model>
 OLLAMA_BASE_URL=http://localhost:11434/v1
 ```
 
-Start Ollama separately if it is not already running:
+To select a remote or self-hosted OpenAI-compatible Chat Completions endpoint, set a non-empty
+model API key along with its API base URL and model identifier. The app uses those settings
+whenever the key is present; keep it in the server's `.env` only:
+
+```dotenv
+LLM_MODEL=<provider-model-id>
+LLM_BASE_URL=https://api.provider.example/v1
+LLM_API_KEY=<provider-api-key>
+```
+
+`OPENAI_API_KEY`, `OPENAI_BASE_URL`, and `OPENAI_MODEL` are also accepted as aliases.
+
+Do not use a credential intended for another service (for example, ElevenLabs) as `LLM_API_KEY` or `OPENAI_API_KEY`.
+The backend uses this key only for the selected model endpoint; it is never returned to the browser.
+
+If no model API key is configured, start Ollama separately:
 
 ```bash
 ollama serve
@@ -94,8 +118,8 @@ ollama list
 ollama pull <your-installed-model>
 ```
 
-The V2 CSV connection and schema preview do not require Ollama. Existing quotation processing
-still requires the local model.
+The V2 CSV connection and schema preview do not require a model endpoint. Quotation processing
+requires the provider and model selected in `.env` to be available.
 
 ### 3. Initialize and run the app
 
@@ -223,8 +247,8 @@ Pages: **Dashboard** (real counts from the database only), **Documents** (drag-a
 multi-upload, filters, duplicate handling), the split-pane **Document review workspace**
 (document text on the left; extracted fields, evidence, confidence, gaps and clarification
 questions on the right), **Review queue**, **Quotations & shipments**, **Comparison**,
-**Clarification drafts** and **Settings / system status** (schema version, Ollama reachability,
-configured model, size and extension limits, database and workspace paths).
+**Clarification drafts** and **Settings / system status** (schema version, selected model-provider
+reachability, configured model, size and extension limits, database and workspace paths).
 
 Approved data is written to the database in a deliberately separate step:
 
@@ -239,9 +263,9 @@ Approved data is written to the database in a deliberately separate step:
 Safety bounds enforced by the server, not the page:
 
 - bound to `127.0.0.1`; cross-origin state-changing requests are rejected (403);
-- the browser talks only to this local backend — it never calls Ollama directly, and no cloud
-  LLM provider is reachable from the UI; an `OLLAMA_BASE_URL` that is not a local address is
-  refused on the Settings page rather than silently used;
+- the browser talks only to this backend and never calls a model provider directly; a non-empty
+  model API key selects the configured OpenAI-compatible endpoint, while the absence of that key
+  selects local Ollama. A remote endpoint failure never triggers a runtime provider switch;
 - file extensions, `MAX_FILE_SIZE_MB` and parser limits are checked server-side; oversize or
   unsupported uploads are rejected per file, the rest of the batch still imports;
 - document text is displayed as escaped data and is passed to the model only inside the
@@ -279,9 +303,10 @@ First end-to-end path (the whole flow in one sitting):
 - `cannot start the review app on port 8765` — the port is taken; use `--port 8801`, or a
   previous `freight review` is still running (find it with `lsof -i 8801` and stop the old one
   with Ctrl-C in its terminal).
-- Settings page shows Ollama unreachable, or a job fails with a model error — start it
-  (`ollama serve`), confirm the model exists (`ollama list`) and that `OLLAMA_MODEL` matches it;
-  `freight health` prints the exact check that failed. The app never falls back to a cloud model.
+- Settings page shows the selected provider unavailable, or a job fails with a model error —
+  run `freight health`; without a model API key, confirm `ollama serve` and `OLLAMA_MODEL`;
+  with a model API key, check `LLM_BASE_URL` and `LLM_MODEL` on the server. A configured remote
+  provider error does not silently switch to local inference.
 - Upload rejected as unsupported/oversize — the file type must be one of the extensions listed
   on the Settings page and the file must be under `MAX_FILE_SIZE_MB` in `.env`; raise the value
   and restart the app if the real documents genuinely need more.
@@ -342,10 +367,11 @@ or `.txt` file only, with no attachments, never overwriting an existing file.
   inside it. A test fixture (`unrelated_newsletter.txt`) contains an injection
   attempt; classification is unaffected and, per spec, low-confidence/ambiguous
   items go to `needs_review` instead of being discarded.
-- **Privacy**: all inference runs through the configured local Ollama endpoint
-  only; `freight health` sends no document text anywhere. Logs mask email
-  addresses even with `--verbose`. Imported files live in an explicit workspace
-  directory the user can delete.
+- **Privacy**: with no model API key, Ollama keeps inference local. When a model API key selects a
+  remote endpoint, parsed document text and prompts are sent to that configured provider;
+  review its data retention terms before enabling it. `freight health` sends no document text.
+  API keys stay server-side, logs mask email addresses, and imported files live in an explicit
+  workspace directory the user can delete.
 - **Human in the loop**: nothing is ever sent; `--force` overrides are audited;
   every status change is written to the `audit_events` table.
 - Non-zero exit codes per failure class (2 config, 3 model, 4 LLM output,
@@ -402,6 +428,6 @@ Archive decisions preserve original sources, correspondence and history. Compari
 
 New shared CLI operations: `freight quote approve`, `import`, `archive --reason`, `ask`, `answer`, and `resolve --reason`.
 
-For a fully synthetic isolated demo, run `python3 scripts/workflow_demo.py` from this directory and open http://127.0.0.1:8767. It writes only under `video/demo-data/workflow-v9`, disables Gmail polling and never reads the production database. Model extraction still requires the configured local Ollama model in a normal profile.
+For a fully synthetic isolated demo, run `python3 scripts/workflow_demo.py` from this directory and open http://127.0.0.1:8767. It writes only under `video/demo-data/workflow-v9`, disables Gmail polling and never reads the production database. Model extraction still requires the configured model provider in a normal profile.
 
 Demo login is suitable for the local prototype only. Before deployment replace it with real account management, password hashing or a managed identity provider, secure transport/session controls and rate limiting. Setting `DEMO_LOGIN_ENABLED=false` does not make a public deployment secure.

@@ -313,7 +313,7 @@ def generate_clarification_drafts(settings: Settings, shipment_id: str,
                     current = QuestionSet(
                         shipment_id=shipment.id, quotation_id=quote.id, carrier_id=quote.carrier_id,
                         quotation_version=quote.version, questions=worded.clarification_questions,
-                        model_name=getattr(agent.model, "model_name", settings.ollama_model),
+                        model_name=getattr(agent.model, "model_name", settings.active_llm_model),
                         prompt_version=prompts.CLARIFICATION_PROMPT_VERSION,
                     )
                     draft = _new_draft(repos, current, quote)
@@ -321,7 +321,7 @@ def generate_clarification_drafts(settings: Settings, shipment_id: str,
                         repos.add_question_set(current)
                         repos.add_draft(draft)
                         _audit(repos, current, "generated", quotation_version=quote.version,
-                               model=current.model_name, configured_model=settings.ollama_model,
+                               model=current.model_name, configured_model=settings.active_llm_model,
                                prompt_version=current.prompt_version,
                                system_prompt=prompts.GAP_SYSTEM,
                                wording_changed=worded != analysis)
@@ -432,6 +432,32 @@ def approve_draft(settings: Settings, draft_id: str) -> ClarificationDraft:
         _audit(repos, question_set, "approved", draft_id=str(draft.id))
         _audit(repos, draft, "approved", quotation_version=draft.quotation_version)
         return draft
+
+
+def mark_draft_as_sent(settings: Settings, draft_id: str) -> ClarificationDraft:
+    """Record a user's out-of-band send confirmation; this function never contacts Gmail."""
+    with with_session(settings) as repos, repos.atomic():
+        draft = repos.get_draft(draft_id)
+        _current_draft(repos, draft)
+        if draft.status not in {DraftStatus.approved, DraftStatus.exported, DraftStatus.sent_external}:
+            raise ValidationFailureError("Approve the current draft before recording it as sent")
+        if draft.status != DraftStatus.sent_external:
+            draft = draft.model_copy(update={"status": DraftStatus.sent_external, "updated_at": _now()})
+            repos.update_draft(draft)
+        _audit(repos, draft, "user_marked_sent", delivery_verified=False)
+        return draft
+
+
+def list_clarification_drafts(settings: Settings) -> list[dict]:
+    """Return saved clarification drafts, including the user's sent confirmations."""
+    with with_session(settings) as repos:
+        shipments = {str(item.id): item for item in repos.list_shipments()}
+        drafts = [draft for shipment in shipments.values()
+                  for draft in repos.list_drafts(str(shipment.id))]
+        drafts.sort(key=lambda draft: (draft.created_at, str(draft.id)), reverse=True)
+        return [{**draft.model_dump(mode="json"),
+                 "shipment_reference": shipments[str(draft.shipment_id)].reference}
+                for draft in drafts]
 
 
 def export_draft(settings: Settings, draft_id: str, format: str = "eml",

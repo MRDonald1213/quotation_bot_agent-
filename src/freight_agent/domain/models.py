@@ -20,6 +20,7 @@ from .enums import (
     GapType,
     ProcessingStatus,
     QuestionSetStatus,
+    RejectReasonCode,
     ReviewStatus,
     ShipmentStatus,
     SourceType,
@@ -138,6 +139,7 @@ class Quotation(DomainModel):
     details: QuotationDetails = Field(default_factory=QuotationDetails)
     disposition: str | None = None
     disposition_reason: str | None = None
+    reject_reason_code: RejectReasonCode | None = None
     archived_at: datetime | None = None
     id: UUID = Field(default_factory=uuid4)
     shipment_id: UUID

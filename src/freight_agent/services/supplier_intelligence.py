@@ -17,8 +17,8 @@ DATA_NOTE = (
 )
 
 
-def _read_rows() -> list[dict[str, str]]:
-    with DATA_FILE.open("r", encoding="utf-8-sig", newline="") as handle:
+def _read_rows(csv_path: Path | None = None) -> list[dict[str, str]]:
+    with (csv_path or DATA_FILE).open("r", encoding="utf-8-sig", newline="") as handle:
         return [{key: (value or "").strip() for key, value in row.items()}
                 for row in csv.DictReader(handle)]
 
@@ -29,9 +29,9 @@ def _record_status(row: dict[str, str]) -> str:
     return row.get("Data_Status") or "Supplier verification not recorded"
 
 
-def _data() -> dict[str, Any]:
+def _data(csv_path: Path | None = None) -> dict[str, Any]:
     suppliers: dict[str, dict[str, Any]] = {}
-    for row in _read_rows():
+    for row in _read_rows(csv_path):
         supplier_id = row.get("Supplier_ID")
         if not supplier_id:
             continue
@@ -115,8 +115,9 @@ def _extract_route(question: str, suppliers: dict[str, dict[str, Any]]) -> tuple
 
 
 def list_suppliers(query: str = "", service: str = "", mode: str = "", compliance: str = "",
-                   category: str = "", origin: str = "", destination: str = "") -> dict[str, Any]:
-    data = _data()
+                   category: str = "", origin: str = "", destination: str = "",
+                   csv_path: Path | None = None) -> dict[str, Any]:
+    data = _data(csv_path)
     terms = [part.casefold() for part in re.split(r"\s+", query.strip()) if part]
     found = []
     for supplier in data["suppliers"].values():
@@ -145,18 +146,18 @@ def list_suppliers(query: str = "", service: str = "", mode: str = "", complianc
     return {"suppliers": found, "count": len(found), "data_note": DATA_NOTE}
 
 
-def supplier_detail(supplier_id: str) -> dict[str, Any]:
-    supplier = _data()["suppliers"].get(supplier_id)
+def supplier_detail(supplier_id: str, csv_path: Path | None = None) -> dict[str, Any]:
+    supplier = _data(csv_path)["suppliers"].get(supplier_id)
     if supplier is None:
         raise NotFoundError("supplier record not found")
     return {"supplier": supplier, "data_note": DATA_NOTE}
 
 
-def query(question: str) -> dict[str, Any]:
+def query(question: str, csv_path: Path | None = None) -> dict[str, Any]:
     question = question.strip()
     if not question:
         raise ValidationFailureError("Enter a supplier or route question")
-    data = _data()
+    data = _data(csv_path)
     q = question.casefold()
     origin, destination = _extract_route(q, data["suppliers"])
     if any(term in q for term in ("otd", "billing accuracy", "supplier performance", "on-time rating")):

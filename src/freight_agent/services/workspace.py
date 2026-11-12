@@ -18,7 +18,7 @@ from ..agents.prompts import wrap_untrusted
 from ..db.models import (ClarificationTurnRow, DestinationProposalRow, SourceDocumentRow,
                          SupplierDatabaseRow, SupplierEmailDraftRow,
                          SupplierQuotationActionRow, GmailMessageRow)
-from ..domain.enums import ReviewStatus, ValidationStatus, GapStatus, ComparisonStatus
+from ..domain.enums import RejectReasonCode, ReviewStatus, ValidationStatus, GapStatus, ComparisonStatus
 from ..domain.exceptions import ValidationFailureError, NotFoundError
 from ..domain.models import AuditEvent, QuoteExtraction, QuotationDetails, FieldEvidence, IntakeItem
 from .common import with_session
@@ -209,7 +209,7 @@ def detail(settings: Settings, quote_id: str) -> dict[str, Any]:
 
 
 def archive(settings: Settings, quote_id: str, disposition: str, reason: str, reason_code: str = "other") -> dict[str, Any]:
-    if reason_code not in {"price", "terms", "withdrawn", "expired", "duplicate", "closed", "other"}:
+    if reason_code not in {code.value for code in RejectReasonCode}:
         raise ValidationFailureError("Choose a valid archive reason")
     if disposition not in {"rejected", "invalid", "archived"} or not reason.strip():
         raise ValidationFailureError("Choose rejected, invalid or archived and provide a reason")
@@ -217,7 +217,9 @@ def archive(settings: Settings, quote_id: str, disposition: str, reason: str, re
         quote = repos.get_quotation(quote_id)
         quote_id = str(quote.id)
         quote.disposition, quote.disposition_reason = disposition, reason.strip()
+        quote.reject_reason_code = RejectReasonCode(reason_code) if disposition == "rejected" else None
         quote.archived_at = datetime.now(timezone.utc)
+        quote.review_status = ReviewStatus.rejected if disposition == "rejected" else ReviewStatus.archived
         repos.update_quotation(quote)
         repos.add_audit(AuditEvent(entity_type="quotation", entity_id=quote.id, action="archived",
                                   details_json=json.dumps({"disposition": disposition, "reason": reason, "reason_code": reason_code})))

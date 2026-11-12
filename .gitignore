@@ -11,3 +11,7 @@ data/google-oauth-token.json
 google-oauth-token.json
 
 .tools/
+
+# Generated, public judge download bundle; rebuilt from source, not committed into the app package.
+src/freight_agent/web/static/source.zip
+src/freight_agent/web/static/demo.mp4

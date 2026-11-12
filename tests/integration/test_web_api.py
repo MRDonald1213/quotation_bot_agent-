@@ -143,10 +143,31 @@ def test_status_reports_local_model_and_schema_without_calling_it(client: TestCl
     payload = client.get("/api/status").json()
     assert payload["backend"] == "ok"
     assert payload["database"]["initialized"] is True
-    assert payload["database"]["schema_version"] == 15
+    assert payload["database"]["schema_version"] == 16
     assert payload["ollama"]["model"] == "fake-model"
     assert set(payload["parsers"]) == {"pdf", "docx", "xlsx"}
     assert ".eml" in payload["limits"]["supported_extensions"]
+
+
+def test_remote_model_status_never_returns_the_api_key(settings, monkeypatch) -> None:
+    from pydantic import SecretStr
+
+    api_key = "unit-test-provider-secret"
+    remote_settings = settings.model_copy(update={
+        "llm_api_key": SecretStr(api_key),
+        "llm_model": "remote-model",
+        "llm_base_url": "https://provider.example/v1",
+    })
+    monkeypatch.setattr(
+        "freight_agent.agents.model.check_model_provider",
+        lambda _settings: (True, "ok", ["remote-model"]),
+    )
+    with TestClient(create_app(remote_settings)) as remote_client:
+        payload = remote_client.get("/api/status").json()
+
+    assert payload["model"]["provider"] == "openai_compatible"
+    assert payload["model"]["model"] == "remote-model"
+    assert api_key not in json.dumps(payload)
 
 
 def test_supplier_database_preview_connect_update_and_disconnect(client: TestClient, tmp_path: Path) -> None:
@@ -290,7 +311,10 @@ def test_dashboard_counts_come_from_the_database(client: TestClient, settings) -
     assert [s["reference"] for s in client.get("/api/shipments").json()] == ["SHP-EMPTY"]
 
 
-def test_supplier_intelligence_starts_without_seed_records(client: TestClient) -> None:
+def test_supplier_intelligence_starts_without_seed_records(client: TestClient, fake_llm) -> None:
+    fake_llm.responses["chat_findings.json"] = {
+        "reply": "I found 0 exact and 0 partial supplier matches for Shenzhen to Hamburg."
+    }
     result = client.post("/api/supplier-intelligence/query", json={
         "question": "Find ocean suppliers operating between Shenzhen and Hamburg",
     })
@@ -299,12 +323,43 @@ def test_supplier_intelligence_starts_without_seed_records(client: TestClient) -
     assert payload["exact_matches"] == []
     assert payload["partial_matches"] == []
     assert "sample" not in payload["data_note"].lower()
+    assert payload["answer"] == fake_llm.responses["chat_findings.json"]["reply"]
+    assert payload["wording"] == "model"
 
     directory = client.get("/api/supplier-intelligence", params={
         "category": "Ocean Carrier (VOCC)", "origin": "Shenzhen", "destination": "Hamburg",
     })
     assert directory.status_code == 200
     assert directory.json()["suppliers"] == []
+
+
+def test_supplier_assistant_returns_grounded_answer_when_model_is_unavailable(client: TestClient) -> None:
+    result = client.post("/api/supplier-intelligence/query", json={
+        "question": "Find ocean suppliers operating between Shenzhen and Hamburg",
+    })
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["answer"] == payload["explanation"]
+    assert payload["answer"]
+    assert payload["wording"] == "plain"
+
+
+def test_database_assistant_uses_model_wording_for_grounded_findings(settings, monkeypatch) -> None:
+    from freight_agent.agents import chat_agent
+    from freight_agent.services import supplier_workflow
+
+    calls = []
+    monkeypatch.setattr(supplier_workflow, "_finding_records",
+                        lambda _settings, _question, _database_id: ("One grounded freight record was found.", []))
+    def phrase_findings(_settings, *, question, findings):
+        calls.append((question, findings))
+        return "I found one grounded freight record."
+    monkeypatch.setattr(chat_agent, "phrase", phrase_findings)
+
+    result = supplier_workflow.chat_supplier_databases(settings, "Find freight suppliers", "supplier-db")
+    assert result["answer"] == "I found one grounded freight record."
+    assert result["wording"] == "model"
+    assert calls == [("Find freight suppliers", "One grounded freight record was found.")]
 
 
 # ------------------------------------------------------------------- intake
@@ -529,7 +584,7 @@ def test_reapproval_after_import_is_refused(reviewed_quote) -> None:
 
 def test_rejection_keeps_the_record_out_of_the_canonical_state(reviewed_quote) -> None:
     client, quote_id = reviewed_quote
-    response = client.post(f"/api/quotes/{quote_id}/review/reject", json={"reason": "wrong carrier"})
+    response = client.post(f"/api/quotes/{quote_id}/review/reject", json={"reason": "wrong carrier", "reason_code": "other"})
     assert response.status_code == 200
     assert response.json()["review_status"] == ReviewStatus.rejected.value
     with with_session(client.app.state.settings) as repos:
@@ -644,8 +699,14 @@ def test_review_payload_keeps_document_text_out_of_lists(client: TestClient, quo
 
 def test_processed_artifacts_stay_inside_the_workspace(settings, client: TestClient,
                                                        quote_a_file: Path) -> None:
+    from freight_agent.db.engine import get_session
+    from freight_agent.db.models import IntakeItemRow
+
     intake_id = _upload(client, quote_a_file)["results"][0]["intake_id"]
-    stored = Path(client.get(f"/api/documents/{intake_id}").json()["stored_path"])
+    response_path = client.get(f"/api/documents/{intake_id}").json()["stored_path"]
+    assert response_path == "[local path hidden]"
+    with get_session(settings) as session:
+        stored = Path(session.get(IntakeItemRow, intake_id).stored_path)
     assert stored.is_file()
     assert "workspace" in str(stored)
     assert not stored.is_symlink()

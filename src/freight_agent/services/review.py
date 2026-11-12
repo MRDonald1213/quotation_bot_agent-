@@ -14,7 +14,7 @@ from typing import Any
 
 from ..config import Settings
 from ..domain.enums import (ClassificationStatus, DraftStatus, GapStatus,
-                            ProcessingStatus, ReviewStatus, ShipmentStatus,
+                            ProcessingStatus, RejectReasonCode, ReviewStatus, ShipmentStatus,
                             ValidationStatus)
 from ..domain.exceptions import NotFoundError, ValidationFailureError
 from ..domain.models import AuditEvent, FieldEvidence, IntakeItem, Quotation
@@ -322,9 +322,14 @@ def _approve_review(settings: Settings, quotation_id: str, notes: str | None = N
         return approved
 
 
-def reject_review(settings: Settings, quotation_id: str, reason: str | None) -> Quotation:
+def reject_review(settings: Settings, quotation_id: str, reason: str | None,
+                  reason_code: str | None) -> Quotation:
     if not reason or not reason.strip():
         raise ValidationFailureError("A rejection reason is required")
+    try:
+        code = RejectReasonCode(reason_code or "")
+    except ValueError:
+        raise ValidationFailureError("Choose a valid rejection reason code") from None
     with with_session(settings) as repos, repos.atomic():
         quote = repos.get_quotation(quotation_id)
         if quote.review_status == ReviewStatus.imported:
@@ -333,11 +338,12 @@ def reject_review(settings: Settings, quotation_id: str, reason: str | None) -> 
         rejected = quote.model_copy(update={
             "review_status": ReviewStatus.rejected, "reviewed_at": stamp, "updated_at": stamp,
             "disposition": "rejected", "disposition_reason": reason, "archived_at": stamp,
+            "reject_reason_code": code,
             "review_notes": reason or quote.review_notes,
         })
         repos.update_quotation(rejected)
         repos.add_audit(AuditEvent(entity_type="quotation", entity_id=rejected.id, action="review_rejected",
-                                   details_json=json.dumps({"reason": reason})))
+                                   details_json=json.dumps({"reason": reason, "reason_code": code.value})))
         return rejected
 
 
@@ -510,7 +516,7 @@ def apply_action(settings: Settings, action: str, payload: dict[str, Any]) -> di
         quote = approve_review(settings, entity_id, payload.get("notes"))
         return {"message": f"review approved for quotation {quote.id} v{quote.version} — import is still separate"}
     if action == "review.reject":
-        quote = reject_review(settings, entity_id, payload.get("reason"))
+        quote = reject_review(settings, entity_id, payload.get("reason"), payload.get("reason_code"))
         return {"message": f"quotation {quote.id} marked not relevant (audited); nothing was imported"}
     if action == "review.preview":
         preview = preview_import(settings, entity_id)

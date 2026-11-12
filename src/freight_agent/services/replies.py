@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx2
+from openai import APIError as OpenAIAPIError
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 
@@ -168,8 +169,8 @@ def _extract_reply(settings: Settings, item: IntakeItem, quote: Quotation) -> Qu
         return agent.run_sync(prompt).output
     except (UnexpectedModelBehavior, ValidationError) as exc:
         raise LLMOutputInvalidError("reply output failed schema validation after bounded retries; reprocess the reply") from exc
-    except (httpx2.TimeoutException, httpx2.NetworkError, ModelHTTPError) as exc:
-        raise ModelUnavailableError("local Ollama reply extraction failed; check `freight health` and reprocess the reply") from exc
+    except (httpx2.TimeoutException, httpx2.NetworkError, ModelHTTPError, OpenAIAPIError) as exc:
+        raise ModelUnavailableError("configured model provider failed reply extraction; check `freight health` and reprocess the reply") from exc
 
 
 def _merge_reply(quote: Quotation, extraction: QuoteExtraction, item: IntakeItem,
@@ -312,7 +313,7 @@ def _process_reply(settings: Settings, reply: SupplierReply, item: IntakeItem,
         reply_content = item.model_copy(update={"raw_text": _new_reply_text(item.raw_text)})
         extraction = _extract_reply(settings, reply_content, quote)
         merged, evidence, review_gaps = _merge_reply(quote, extraction, reply_content, old_evidence, carrier.name if carrier else None)
-    except (FreightAgentError, httpx2.TimeoutException, httpx2.NetworkError, ModelHTTPError) as exc:
+    except (FreightAgentError, httpx2.TimeoutException, httpx2.NetworkError, ModelHTTPError, OpenAIAPIError) as exc:
         if not dry_run:
             with with_session(settings) as repos:
                 with repos.atomic():
@@ -322,7 +323,7 @@ def _process_reply(settings: Settings, reply: SupplierReply, item: IntakeItem,
                     repos.add_audit(AuditEvent(entity_type="supplier_reply", entity_id=reply.id,
                                               action="processing_failed", details_json=json.dumps({"error_type": type(exc).__name__})))
         raise
-    merged.model_name = settings.ollama_model
+    merged.model_name = settings.active_llm_model
     merged.prompt_version = prompts.REPLY_PROMPT_VERSION
     gap_items = detect_gaps_deterministic(shipment, merged)
     new_gaps = [Gap(shipment_id=shipment.id, quotation_id=quote.id,
@@ -366,7 +367,7 @@ def _process_reply(settings: Settings, reply: SupplierReply, item: IntakeItem,
             repos.add_audit(AuditEvent(entity_type="quotation", entity_id=quote.id,
                                       action="updated_from_supplier_reply", details_json=json.dumps({
                                           "reply_id": str(reply.id), "intake_item_id": str(item.id),
-                                          "version": merged.version, "model": settings.ollama_model,
+                                          "version": merged.version, "model": settings.active_llm_model,
                                           "prompt_version": prompts.REPLY_PROMPT_VERSION})))
     from .clarification import generate_clarification_drafts
     try:

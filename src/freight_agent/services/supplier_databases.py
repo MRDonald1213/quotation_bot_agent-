@@ -241,11 +241,12 @@ def row_payload(row: SupplierDatabaseRow) -> dict:
     }
 
 
-def list_supplier_databases(settings: Settings) -> list[dict]:
+def list_supplier_databases(settings: Settings, *, refresh_routes: bool = True) -> list[dict]:
     # Register the single canonical file on first use and retire any legacy active
     # connection records, while retaining their audit/history rows.
-    from .supplier_workflow import route_databases
-    route_databases(settings, "")
+    if refresh_routes:
+        from .supplier_workflow import route_databases
+        route_databases(settings, "")
     with get_session(settings) as session:
         rows = session.scalars(select(SupplierDatabaseRow).order_by(SupplierDatabaseRow.created_at.desc())).all()
         return [row_payload(row) for row in rows if row.status == "active"]

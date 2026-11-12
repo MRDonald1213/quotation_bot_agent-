@@ -58,5 +58,5 @@ def test_v12_migration_advances_cutoff_to_last_successful_sync(settings):
         session.query(SchemaVersionRow).filter(SchemaVersionRow.version >= 12).delete()
         session.commit()
 
-        assert init_schema(session) == ["v12", "v13", "v14", "v15"]
+        assert init_schema(session) == ["v12", "v13", "v14", "v15", "v16"]
         assert session.get(GmailAccountRow, "mail-account").sync_after_at == latest_sync

@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def utcnow_iso() -> str:
@@ -94,6 +94,7 @@ class QuotationRow(Base):
     details_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     disposition: Mapped[str | None] = mapped_column(String(24))
     disposition_reason: Mapped[str | None] = mapped_column(Text)
+    reject_reason_code: Mapped[str | None] = mapped_column(String(24))
     archived_at: Mapped[str | None] = mapped_column(String(32))
     __tablename__ = "quotations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

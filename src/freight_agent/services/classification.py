@@ -46,7 +46,7 @@ def classify_intake(settings: Settings, intake_id: str, dry_run: bool = False
                 details_json=json.dumps({
                     "status": str(status), "confidence": result.confidence,
                     "threshold": settings.classification_confidence_threshold,
-                    "model": settings.ollama_model, "prompt_version": prompts.PROMPT_VERSION,
+                    "model": settings.active_llm_model, "prompt_version": prompts.PROMPT_VERSION,
                 }),
             ))
         return updated, result

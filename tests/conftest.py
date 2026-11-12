@@ -14,7 +14,12 @@ FIXTURES = Path(__file__).parent / "fixtures" / "sample_quotes"
 
 
 @pytest.fixture()
-def settings(tmp_path: Path) -> Settings:
+def settings(tmp_path: Path, monkeypatch) -> Settings:
+    # Tests use deterministic local fakes and must not inherit a developer's
+    # remote model credentials from the process environment.
+    for key in ("LLM_API_KEY", "OPENAI_API_KEY", "LLM_BASE_URL", "OPENAI_BASE_URL",
+                "LLM_MODEL", "OPENAI_MODEL"):
+        monkeypatch.delenv(key, raising=False)
     s = Settings(
         _env_file=None,
         demo_login_enabled=False, gmail_background_enabled=False,

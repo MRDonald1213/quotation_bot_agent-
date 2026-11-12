@@ -96,6 +96,17 @@ class ReviewStatus(StrEnum):
     approved = "approved"
     imported = "imported"
     rejected = "rejected"
+    archived = "archived"
+
+
+class RejectReasonCode(StrEnum):
+    price = "price"
+    terms = "terms"
+    withdrawn = "withdrawn"
+    expired = "expired"
+    duplicate = "duplicate"
+    closed = "closed"
+    other = "other"
 
 
 class DraftStatus(StrEnum):

@@ -26,11 +26,10 @@ from . import money
 
 def compare_supplier_master_quotes(settings: Settings) -> dict:
     """Compare quote rows from the single supplier master only on identical terms."""
-    from .supplier_databases import SUPPLIER_MASTER_FILE
-
-    if not SUPPLIER_MASTER_FILE.is_file():
+    supplier_master_file = settings.project_supplier_master_csv_path
+    if not supplier_master_file.is_file():
         return {"quotes": [], "groups": [], "data_note": "Supplier_Master_Database.csv is missing."}
-    with SUPPLIER_MASTER_FILE.open("r", encoding="utf-8-sig", newline="") as handle:
+    with supplier_master_file.open("r", encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
     quotes = []
     by_comparison_key: dict[tuple[str, ...], list[dict]] = {}

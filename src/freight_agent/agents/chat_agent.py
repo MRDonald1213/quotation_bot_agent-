@@ -10,6 +10,7 @@ import json
 import re
 
 import httpx2
+from openai import APIError as OpenAIAPIError
 from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError, ModelTimeoutError, UnexpectedModelBehavior
@@ -50,23 +51,24 @@ def phrase(settings: Settings, *, question: str, findings: str) -> str:
         "Say the verified findings in your own words:\n"
         + prompts.wrap_untrusted("chat_findings.json", json.dumps(payload, indent=2), source="rule-engine")
     )
-    agent = build_chat_agent(settings)
     try:
+        agent = build_chat_agent(settings)
         result = ChatReply.model_validate(agent.run_sync(user_prompt).output)
-    except (httpx2.HTTPError, ModelHTTPError, ModelTimeoutError, ConnectionError, TimeoutError) as exc:
+    except (httpx2.HTTPError, ModelHTTPError, ModelTimeoutError, OpenAIAPIError,
+            ConnectionError, TimeoutError) as exc:
+        provider = "local Ollama" if settings.active_llm_provider == "ollama" else "configured OpenAI-compatible endpoint"
         raise ModelUnavailableError(
-            f"Local Ollama did not answer in time at {settings.ollama_base_url} for model "
-            f"{settings.ollama_model!r}."
+            f"The {provider} did not answer in time for model {settings.active_llm_model!r}."
         ) from exc
     except (UnexpectedModelBehavior, ValidationError) as exc:
-        raise ModelUnavailableError("The local model returned wording that failed validation.") from exc
+        raise ModelUnavailableError("The configured model returned wording that failed validation.") from exc
     except Exception as exc:  # noqa: BLE001 — any model failure must still leave the plain answer
         raise ModelUnavailableError(
-            f"The local model stopped early ({type(exc).__name__}).") from exc
+            f"The configured model stopped early ({type(exc).__name__}).") from exc
     reply = " ".join(result.reply.split())
     if not faithful(findings, reply):
         raise ModelUnavailableError(
-            "The local model changed a figure or a date while rephrasing; the plain answer was kept.")
+            "The configured model changed a figure or a date while rephrasing; the plain answer was kept.")
     return reply
 
 

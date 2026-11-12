@@ -215,6 +215,28 @@ def init_schema(session: Session) -> list[str]:
             session.add(SchemaVersionRow(version=15, applied_at=utcnow_iso(),
                 description="schema v15: clarification drafts retain the exact fields they ask suppliers to resolve"))
             applied.append("v15")
+        if current < 16:
+            quotation_columns = {
+                column["name"] for column in inspect(connection).get_columns("quotations")
+            }
+            for name, definition in (
+                ("archived_at", "VARCHAR(32)"),
+                ("reject_reason_code", "VARCHAR(24)"),
+            ):
+                if name not in quotation_columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE quotations ADD COLUMN {name} {definition}"
+                    )
+            connection.exec_driver_sql(
+                "UPDATE quotations SET reject_reason_code='other' "
+                "WHERE disposition='rejected' AND disposition_reason IS NOT NULL "
+                "AND TRIM(disposition_reason) != '' AND reject_reason_code IS NULL"
+            )
+            session.add(SchemaVersionRow(
+                version=16, applied_at=utcnow_iso(),
+                description="schema v16: archived quotation state and coded rejection reasons",
+            ))
+            applied.append("v16")
     return applied
 
 

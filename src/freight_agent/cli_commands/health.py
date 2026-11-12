@@ -21,7 +21,7 @@ def cmd_init() -> None:
     template = Path(__file__).resolve().parents[2].parent / ".env.example"
     if not env.exists() and template.exists():
         shutil.copy2(template, env)
-        console.print(f"[green]created[/green] {env} (edit OLLAMA_MODEL)")
+        console.print(f"[green]created[/green] {env} (set LLM_API_KEY for remote mode, or OLLAMA_MODEL for local mode)")
     elif not env.exists():
         console.print("[yellow]no .env and no template found; set environment variables manually[/yellow]")
 
@@ -39,8 +39,8 @@ def cmd_init() -> None:
 
 @typed_errors
 def cmd_health() -> None:
-    """SQLite read/write test, Ollama reachability, configured model, parser capabilities.
-    Sends no document text to any remote endpoint."""
+    """Check SQLite, the selected model provider, configured model, and parser capabilities.
+    The health probe sends no document text to any endpoint."""
     settings = settings_or_exit()
     table = Table(title="freight health")
     table.add_column("check")
@@ -67,30 +67,24 @@ def cmd_health() -> None:
         ok = False
         table.add_row("sqlite", "[red]fail[/red]", str(exc)[:120])
 
-    # configuration sanity
-    if not settings.ollama_model:
+    # Selected model provider and model catalog. Some compatible endpoints do
+    # not expose /models, so reachability remains distinct from catalog visibility.
+    from ..agents.model import check_model_provider
+    reachable, detail, models = check_model_provider(settings)
+    provider = "Ollama" if settings.active_llm_provider == "ollama" else "OpenAI-compatible"
+    if not settings.active_llm_model:
         ok = False
-        table.add_row("model config", "[red]missing[/red]", "OLLAMA_MODEL is empty — set it in .env")
+        table.add_row("model config", "[red]missing[/red]", f"Configure a model for {provider}")
     else:
-        table.add_row("model config", "[green]ok[/green]", settings.ollama_model)
-
-    # Ollama reachable + model present (local endpoint only)
-    from ..agents.model import check_ollama
-    from ..config import is_local_endpoint
-    if not is_local_endpoint(settings.ollama_base_url):
-        ok = False
-        table.add_row("ollama endpoint", "[red]rejected[/red]",
-                      f"{settings.ollama_base_url} is not local; MVP forbids remote endpoints")
-    else:
-        reachable, detail, models = check_ollama(settings)
-        table.add_row("ollama", "[green]ok[/green]" if reachable else "[red]unreachable[/red]",
-                      detail if reachable else detail)
-        if reachable and settings.ollama_model:
-            table.add_row("ollama model", "[green]ok[/green]" if settings.ollama_model in models
-                          else "[red]not installed[/red]",
-                          f"available: {', '.join(models) or 'none'}")
-            ok = ok and settings.ollama_model in models
-        ok = ok and reachable
+        table.add_row("model config", "[green]ok[/green]", settings.active_llm_model)
+    table.add_row(f"{provider} provider", "[green]ok[/green]" if reachable else "[red]unavailable[/red]", detail)
+    if reachable and models:
+        model_listed = settings.active_llm_model in models
+        table.add_row("model catalog", "[green]listed[/green]" if model_listed else "[yellow]not listed[/yellow]",
+                      f"available: {', '.join(models)}")
+        if settings.active_llm_provider == "ollama":
+            ok = ok and model_listed
+    ok = ok and reachable
 
     # parser capabilities
     caps = []

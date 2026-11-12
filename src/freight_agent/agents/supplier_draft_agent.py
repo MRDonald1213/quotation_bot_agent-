@@ -42,7 +42,7 @@ def word_draft(settings: Settings, *, supplier_name: str, missing: list[dict],
                extracted: dict[str, str]) -> SupplierDraftWordings:
     """Write the supplier-facing request. Invalid wording is an error the caller falls back from.
 
-    Transport failures raise ModelUnavailableError so the caller records that the local model
+    Transport failures raise ModelUnavailableError so the caller records that the configured model
     did not answer, rather than silently shipping template text.
     """
     payload = {
@@ -61,25 +61,26 @@ def word_draft(settings: Settings, *, supplier_name: str, missing: list[dict],
     try:
         result = SupplierDraftWordings.model_validate(agent.run_sync(user_prompt).output)
     except (httpx2.HTTPError, ModelHTTPError, ModelTimeoutError, ConnectionError, TimeoutError) as exc:
+        provider = "local Ollama" if settings.active_llm_provider == "ollama" else "OpenAI-compatible"
         raise ModelUnavailableError(
-            f"Local Ollama did not answer in time at {settings.ollama_base_url} for model "
-            f"{settings.ollama_model!r}; the email was written from the standard template instead."
+            f"The configured {provider} provider did not answer in time for model "
+            f"{settings.active_llm_model!r}; the email was written from the standard template instead."
         ) from exc
     except (UnexpectedModelBehavior, ValidationError) as exc:
         raise ModelUnavailableError(
-            "The local model returned wording that failed validation; "
+            "The configured model returned wording that failed validation; "
             "the email was written from the standard template instead."
         ) from exc
     except FreightAgentError:
         raise
     except Exception as exc:  # noqa: BLE001 — a model that cannot answer must still leave a readable draft
         raise ModelUnavailableError(
-            f"The local model stopped early ({type(exc).__name__}); "
+            f"The configured model stopped early ({type(exc).__name__}); "
             "the email was written from the standard template instead."
         ) from exc
     if not acceptable(result, len(missing)):
         raise ModelUnavailableError(
-            "The local model returned wording that did not ask for every missing point; "
+            "The configured model returned wording that did not ask for every missing point; "
             "the email was written from the standard template instead."
         )
     return result

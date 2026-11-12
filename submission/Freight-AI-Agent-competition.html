@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Freight Quotation Agent — competition entry</title>
+<style>
+  :root {
+    --ink: #eef2ff;
+    --muted: #a6b0cc;
+    --dim: #7b87a8;
+    --cyan: #5ce1e6;
+    --violet: #8b7cff;
+    --amber: #ffbf6b;
+    --rose: #ff7a92;
+    --glass: rgba(255, 255, 255, 0.045);
+    --edge: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  @page { size: 1280px 720px; margin: 0; }
+  html, body { background: #05070f; }
+  body { font-family: -apple-system, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .page {
+    position: relative;
+    width: 1280px; height: 720px;
+    padding: 54px 64px 58px;
+    overflow: hidden;
+    page-break-after: always;
+    background:
+      radial-gradient(1100px 620px at 12% -10%, rgba(139, 124, 255, 0.28), transparent 62%),
+      radial-gradient(900px 560px at 92% 8%, rgba(92, 225, 230, 0.18), transparent 60%),
+      radial-gradient(760px 520px at 60% 112%, rgba(255, 122, 146, 0.12), transparent 62%),
+      linear-gradient(158deg, #070b18 0%, #0d1329 48%, #131a34 100%);
+  }
+  .page::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+                      linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+    background-size: 80px 80px; pointer-events: none;
+  }
+  .page > * { position: relative; z-index: 2; }
+
+  .cn { font-family: "PingFang SC", "Hiragino Sans GB", sans-serif; letter-spacing: 0; font-weight: 600; opacity: 0.8; margin-right: 7px; }
+  .kicker { font-size: 11px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--cyan); font-weight: 700; }
+  .kicker.v { color: var(--violet); } .kicker.a { color: var(--amber); } .kicker.r { color: var(--rose); }
+  h1 { font-size: 40px; line-height: 1.1; letter-spacing: -0.02em; font-weight: 700; margin-top: 12px; }
+  h1 .thin { font-weight: 300; color: var(--muted); }
+  .lede { font-size: 17px; line-height: 1.5; color: var(--muted); max-width: 1020px; margin-top: 12px; }
+  .body { margin-top: 30px; }
+
+  .foot { position: absolute; left: 64px; right: 64px; bottom: 24px; display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); z-index: 3; }
+  .foot .mark { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+  .foot .dot { box-shadow: none; width: 6px; height: 6px; }
+  .src { color: rgba(166,176,204,0.6); letter-spacing: 0.06em; text-transform: none; }
+
+  .cards { display: grid; gap: 14px; }
+  .card { background: var(--glass); border: 1px solid var(--edge); border-radius: 18px; padding: 18px 20px; backdrop-filter: blur(6px); }
+  .card h3 { font-size: 16px; font-weight: 650; margin-bottom: 6px; }
+  .card p { font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+  .card.accent { border-color: rgba(92,225,230,0.45); box-shadow: 0 0 34px rgba(92,225,230,0.13) inset; }
+
+  .num { font-size: 96px; line-height: 0.92; font-weight: 700; letter-spacing: -0.045em;
+         background: linear-gradient(96deg, #ffffff 8%, var(--cyan) 52%, var(--violet) 96%);
+         -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .num.small { font-size: 62px; }
+  .numlabel { font-size: 13.5px; color: var(--muted); margin-top: 8px; line-height: 1.4; }
+
+  .bars { display: grid; gap: 11px; }
+  .bar { display: grid; grid-template-columns: 292px 1fr 58px; align-items: center; gap: 14px; }
+  .bar .lbl { font-size: 13.5px; color: var(--ink); line-height: 1.25; }
+  .bar .track { height: 9px; border-radius: 999px; background: rgba(255,255,255,0.07); overflow: hidden; }
+  .bar .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--violet), var(--cyan)); }
+  .bar.rose .fill { background: linear-gradient(90deg, #ff5f7e, var(--amber)); }
+  .bar .val { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .bars.tight .bar { grid-template-columns: 196px 1fr 56px; gap: 10px; }
+  .bars.tight .lbl { font-size: 12.5px; }
+  .bars.tight .val { font-size: 12px; }
+
+  .chip { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--edge); background: rgba(255,255,255,0.05); color: var(--muted); }
+  .chip b { color: var(--ink); font-weight: 600; }
+  .chip.c { border-color: rgba(92,225,230,0.4); color: #b9f6f8; }
+  .chip.r { border-color: rgba(255,122,146,0.4); color: #ffc7d2; }
+  .chip.a { border-color: rgba(255,191,107,0.4); color: #ffe4bd; }
+
+  .pipe { display: flex; align-items: center; gap: 0; }
+  .node { flex: 1; text-align: center; padding: 14px 6px; border: 1px solid var(--edge); border-radius: 14px; background: var(--glass); }
+  .node .t { font-size: 13px; font-weight: 640; }
+  .node .s { font-size: 11px; color: var(--dim); margin-top: 4px; line-height: 1.3; }
+  .arrow { width: 26px; flex: none; text-align: center; color: var(--cyan); font-size: 15px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); font-weight: 700; padding-bottom: 10px; }
+  td { font-size: 13.5px; padding: 9px 0; border-top: 1px solid rgba(255,255,255,0.08); vertical-align: top; }
+  td.no { color: var(--rose); } td.yes { color: var(--cyan); }
+  table.dense td { padding: 7px 0; }
+
+  .glowline { height: 1px; background: linear-gradient(90deg, transparent, var(--cyan), var(--violet), transparent); margin: 22px 0; }
+
+  /* cover */
+  .cover { display: flex; flex-direction: column; justify-content: center; height: 100%; }
+  .cover .mark-top { display: flex; align-items: center; gap: 10px; font-size: 11px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--cyan); font-weight: 700; }
+  .cover h1 { font-size: 72px; line-height: 1.02; letter-spacing: -0.035em; margin-top: 22px; max-width: 840px; }
+  .cover h1 em { font-style: normal; background: linear-gradient(96deg, var(--cyan), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .cover .lede { font-size: 20px; max-width: 720px; margin-top: 20px; }
+  .cover .author { margin-top: 34px; display: flex; align-items: center; gap: 14px; }
+  .mono { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; font-size: 17px; font-weight: 700; letter-spacing: 0.02em;
+          background: linear-gradient(140deg, rgba(92,225,230,0.25), rgba(139,124,255,0.3)); border: 1px solid rgba(92,225,230,0.55); }
+  .author .who { font-size: 16px; font-weight: 620; }
+  .author .who span { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); margin-top: 3px; letter-spacing: 0.04em; }
+  .heroart { position: absolute; right: -30px; top: 60px; width: 560px; height: 560px; opacity: 0.6; z-index: 1; mix-blend-mode: screen; pointer-events: none; }
+  .heroart img { width: 100%; height: 100%; object-fit: cover; border-radius: 26px; filter: saturate(1.1) contrast(1.05); }
+
+  /* mock ui */
+  .mock { border: 1px solid var(--edge); border-radius: 16px; background: rgba(6,10,22,0.72); overflow: hidden; }
+  .mock .mbar { display: flex; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.03); }
+  .mock .mbar i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,0.2); }
+  .mock .mbar span { font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); margin-left: 6px; }
+  .mock .mbody { padding: 12px 14px; }
+  .mrow { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid rgba(255,255,255,0.06); font-size: 12px; color: var(--muted); }
+  .mrow:first-child { border-top: 0; }
+  .mrow b { color: var(--ink); font-weight: 600; }
+  .pill { font-size: 10.5px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+  .pill.read { background: rgba(92,225,230,0.16); color: #a9f2f5; border: 1px solid rgba(92,225,230,0.4); }
+  .pill.queue { background: rgba(139,124,255,0.16); color: #cdc6ff; border: 1px solid rgba(139,124,255,0.4); }
+  .pill.done { background: rgba(120,230,160,0.14); color: #b7f0cd; border: 1px solid rgba(120,230,160,0.36); }
+  .pill.ask { background: rgba(255,191,107,0.14); color: #ffe0b0; border: 1px solid rgba(255,191,107,0.36); }
+  .field { display: grid; grid-template-columns: 96px 1fr; gap: 8px; font-size: 12px; padding: 5px 0; border-top: 1px solid rgba(255,255,255,0.06); }
+  .field:first-child { border-top: 0; }
+  .field .k { color: var(--dim); } .field .v { color: var(--ink); }
+  .field .v em { font-style: normal; color: var(--cyan); }
+  .ev { font-size: 11px; color: var(--dim); line-height: 1.35; }
+  .cap { font-size: 11px; color: var(--dim); margin-top: 8px; letter-spacing: 0.04em; }
+  .qhead { font-size: 13px; font-weight: 640; margin-bottom: 8px; }
+  .btnrow { display: flex; gap: 8px; margin-top: 10px; }
+  .btn { font-size: 11.5px; padding: 6px 12px; border-radius: 9px; border: 1px solid rgba(92,225,230,0.5); color: #0b1220; background: linear-gradient(96deg, var(--cyan), #7fd0ff); font-weight: 650; }
+  .btn.ghost { background: transparent; color: var(--muted); border-color: var(--edge); font-weight: 500; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+  .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .four { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .six { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 22px; }
+  .ask { border-left: 2px solid var(--cyan); padding-left: 16px; }
+  .ask .q { font-size: 14px; line-height: 1.4; color: var(--ink); }
+  .ask .a { font-size: 13px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
+  ul.tick { list-style: none; display: grid; gap: 10px; }
+  ul.tick li { font-size: 14.5px; line-height: 1.45; color: var(--muted); padding-left: 24px; position: relative; }
+  ul.tick li::before { content: "→"; position: absolute; left: 0; color: var(--cyan); font-weight: 700; }
+  ul.tick li b { color: var(--ink); font-weight: 640; }
+  .note { font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .est { border: 1px dashed rgba(255,191,107,0.55); background: rgba(255,191,107,0.06); border-radius: 14px; padding: 14px 16px; }
+  .est .h { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--amber); font-weight: 700; }
+  .est p { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin-top: 7px; }
+  code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 12px; color: #b9f6f8; background: rgba(92,225,230,0.08); border: 1px solid rgba(92,225,230,0.18); border-radius: 5px; padding: 1px 5px; }
+  .ask { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<!-- 1 COVER -->
+<section class="page">
+  <div class="heroart" aria-hidden="true">
+    <svg viewBox="0 0 560 560" width="560" height="560">
+      <defs>
+        <linearGradient id="arc" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0%" stop-color="#8b7cff" stop-opacity="0.15"/>
+          <stop offset="45%" stop-color="#8b7cff" stop-opacity="0.85"/>
+          <stop offset="100%" stop-color="#5ce1e6" stop-opacity="0.95"/>
+        </linearGradient>
+        <linearGradient id="arc2" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#5ce1e6" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#ff7a92" stop-opacity="0.35"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#5ce1e6" stop-opacity="0.5"/>
+          <stop offset="100%" stop-color="#5ce1e6" stop-opacity="0"/>
+        </radialGradient>
+        <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+      </defs>
+      <g opacity="0.5">
+        <path d="M40 100 H520 M40 180 H520 M40 260 H520 M40 340 H520 M40 420 H520 M40 500 H520" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+        <path d="M100 40 V520 M180 40 V520 M260 40 V520 M340 40 V520 M420 40 V520 M500 40 V520" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+      </g>
+      <circle cx="360" cy="250" r="190" fill="url(#glow)" opacity="0.5"/>
+      <path d="M60 470 C 190 300, 330 150, 500 90" stroke="url(#arc)" stroke-width="2.6" fill="none"/>
+      <path d="M80 380 C 240 340, 380 300, 490 190" stroke="url(#arc2)" stroke-width="1.8" fill="none" opacity="0.75"/>
+      <path d="M120 500 C 260 460, 400 420, 520 330" stroke="rgba(139,124,255,0.5)" stroke-width="1.4" fill="none" stroke-dasharray="7 9"/>
+      <g filter="url(#soft)"><circle cx="60" cy="470" r="9" fill="#5ce1e6"/><circle cx="500" cy="90" r="9" fill="#8b7cff"/></g>
+      <circle cx="60" cy="470" r="5" fill="#eef2ff"/><circle cx="500" cy="90" r="5" fill="#eef2ff"/>
+      <circle cx="262" cy="298" r="4" fill="#5ce1e6" opacity="0.9"/><circle cx="356" cy="216" r="3.5" fill="#ffbf6b" opacity="0.9"/>
+      <g opacity="0.9">
+        <rect x="150" y="430" width="34" height="42" rx="5" fill="rgba(255,255,255,0.09)" stroke="rgba(92,225,230,0.5)"/>
+        <rect x="196" y="446" width="30" height="36" rx="5" fill="rgba(255,255,255,0.07)" stroke="rgba(139,124,255,0.55)"/>
+        <rect x="238" y="452" width="28" height="30" rx="5" fill="rgba(255,255,255,0.06)" stroke="rgba(255,191,107,0.5)"/>
+        <path d="M156 444 h22 M156 452 h22 M156 460 h14" stroke="rgba(238,242,255,0.5)" stroke-width="1.6"/>
+      </g>
+      <g>
+        <rect x="382" y="330" width="150" height="122" rx="12" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.14)"/>
+        <path d="M398 356 h118 M398 374 h118 M398 392 h84 M398 410 h96" stroke="rgba(92,225,230,0.45)" stroke-width="2"/>
+        <circle cx="512" cy="410" r="7" fill="none" stroke="rgba(120,230,160,0.8)" stroke-width="2"/>
+      </g>
+    </svg>
+  </div>
+  <div class="cover">
+    <div class="mark-top"><span class="dot"></span> General track · overseas expansion · cross-border freight quotations</div>
+    <h1>Your quotations<br>arrive by email.<br><em>The reading stops<br>being your job.</em></h1>
+    <p class="lede">Freight Quotation Agent reads inbound carrier quotes, extracts the fields that matter, asks the supplier about what is genuinely missing, ranks offers deterministically and imports only what a human approves — inside your ERP, on your own machine.</p>
+    <div class="author">
+      <div class="mono">AI</div>
+      <div class="who">Second National AI Application Innovation Competition<span>AI agents empowering industry innovation · prepared for anonymous review, as the submission rules require</span></div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Freight Quotation Agent</div><div class="src">November 2026 · competition entry</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker r"><span class="cn">一</span>Background and references</div>
+  <h1>Four manual jobs, <span class="thin">repeated for every request</span></h1>
+  <p class="lede">Nothing in this page is our opinion. It is what respondents described answering the same survey that this prototype was built against.</p>
+  <div class="body four">
+    <div class="card"><h3>Open the mail</h3><p>Corporate inbox 5/6, quote written in the message body 3/6, WhatsApp 2/6. Nothing arrives in one place.</p></div>
+    <div class="card"><h3>Open the file</h3><p>PDF 5/6, plain email text 3/6, Excel 2/6, Word 2/6, scanned image 1/6 — six formats for one shipment.</p></div>
+    <div class="card"><h3>Retype into a sheet</h3><p>Copy values by hand, or compare by opening emails side by side. Only 1 of 6 does it inside ERP/TMS.</p></div>
+    <div class="card"><h3>Chase what is missing</h3><p>Extra email rounds 4/6. Reply threads for the same shipment are hard to track 4/6.</p></div>
+  </div>
+  <div class="glowline"></div>
+  <div class="bars">
+    <div class="bar rose"><div class="lbl">Quote validity expires before a decision is made</div><div class="track"><div class="fill" style="width:83%"></div></div><div class="val">5 of 6</div></div>
+    <div class="bar rose"><div class="lbl">Offers arrive in different formats</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+    <div class="bar rose"><div class="lbl">Different services are bundled into the price</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+    <div class="bar rose"><div class="lbl">Prices cannot be compared directly</div><div class="track"><div class="fill" style="width:50%"></div></div><div class="val">3 of 6</div></div>
+  </div>
+  <div class="card" style="margin-top:26px;padding:14px 18px;display:flex;gap:26px;align-items:center;justify-content:space-between">
+    <span style="font-size:13px;color:var(--muted)">Background and references: <b style="color:var(--ink)">a 22-question field survey (n = 6)</b> · <b style="color:var(--ink)">102 real supplier emails</b> in the prototype mailbox · <b style="color:var(--ink)">3 connected rate registers</b> · the product brief, PRD, technical spec and data model written for this work</span>
+    <span class="chip c">n = 6 · 22–26 Oct 2026</span>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> The problem</div><div class="src">Freight quotation survey, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">二</span>Data collection · 1 of 4</div>
+  <h1>Three data channels, <span class="thin">each with its own authority and clock</span></h1>
+  <p class="lede">The work rests on primary records, not a public sample: what the suppliers wrote, what the company already keeps, and what the people doing the job told us.</p>
+  <div class="body two" style="gap:36px">
+    <table class="dense">
+      <thead><tr><th style="width:26%">Channel</th><th>What it contributes, and why it can be trusted</th></tr></thead>
+      <tbody>
+        <tr><td><b>Supplier mailbox</b><br><span class="note">Gmail API · read-only + compose scopes</span></td><td>102 inbound messages with their original send times, bodies and attachments; 93 recognised as not a quotation, 9 worked.<br><span class="note">Primary record — the supplier's own wording, pulled incrementally and read oldest-first.</span></td></tr>
+        <tr><td><b>Rate registers</b><br><span class="note">3 connected CSV databases</span></td><td>The commercial history a team maintains: columns learned from the file itself, aliases for ports and lanes, counts read back after every write.<br><span class="note">The company's own signed-off numbers, re-read on attach and after each approved import.</span></td></tr>
+        <tr><td><b>Field survey</b><br><span class="note">22 questions · 6 companies</span></td><td>Frequency, channels, formats, difficulties, consequences, absent fields, tools in use, acceptance and barriers.<br><span class="note">First-party practitioners in the role, 22–26 Oct 2026 — the same month the prototype was built.</span></td></tr>
+        <tr><td><b>Run records</b><br><span class="note">derived, not external</span></td><td>51 evidence rows, 25 audit events, 19 agent questions answered, 6 approved writes, 3 shipments.<br><span class="note">Produced by the prototype; used to verify behaviour, never to claim a market size.</span></td></tr>
+      </tbody>
+    </table>
+    <div>
+      <div class="mock">
+        <div class="mbar"><i></i><i></i><i></i><span>Data Provenance</span></div>
+        <div class="mbody">
+          <div class="mrow"><div><b>Inbound quotations</b><br><span style="font-size:11px;color:var(--dim)">mailbox · original timestamps kept</span></div><span class="pill read">102 pulled</span></div>
+          <div class="mrow"><div><b>Not a quotation</b><br><span style="font-size:11px;color:var(--dim)">set aside without a human look</span></div><span class="pill queue">93</span></div>
+          <div class="mrow"><div><b>Rate registers attached</b><br><span style="font-size:11px;color:var(--dim)">schema learned from the file</span></div><span class="pill done">3 active</span></div>
+          <div class="mrow"><div><b>Survey responses</b><br><span style="font-size:11px;color:var(--dim)">aggregates only, contact data excluded</span></div><span class="pill done">n = 6</span></div>
+          <div class="mrow"><div><b>Formats handled locally</b><br><span style="font-size:11px;color:var(--dim)">.docx .pdf .xlsx .eml .csv .txt</span></div><span class="pill ask">6 readers</span></div>
+        </div>
+      </div>
+      <p class="note" style="margin-top:12px">No third-party tariff or lane database is wired in yet. The design leaves a slot for one and nothing in the pipeline depends on it — stated here rather than claimed.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Data sources</div><div class="src">Prototype database counts + survey, Nov 2026</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">二</span>Data collection · 2 of 4</div>
+  <h1>The knowledge base <span class="thin">the agent reasons over</span></h1>
+  <p class="lede">Not a general-purpose corpus and not a prompt with facts typed into it. Six structures the program reads at run time, learned from the company's own files so that no schema has to be re-modelled by hand.</p>
+  <div class="body three">
+    <div class="card accent"><h3>Quotation field schema</h3><p>Detected per source when a register is attached: column names, types, record count. Extraction is bound to that schema, so a field that does not exist in the company's sheet is never demanded.</p></div>
+    <div class="card"><h3>Routing aliases</h3><p>Port, lane, office and supplier spellings mapped to one database — "Baku", "ASR" and "AZ" resolve to the same register, and a quotation lands against the right source automatically.</p></div>
+    <div class="card"><h3>Template per quotation receiver</h3><p>Each receiver keeps its own request wording and question set. A forwarding agent is asked differently from a warehouse, using the wording that source already answers.</p></div>
+    <div class="card"><h3>Currency and unit reference</h3><p>A bundled rate table with an as-of date (3 Nov 2026), overridable pair by pair from configuration. A rate that cannot be resolved is reported as missing — it is never guessed.</p></div>
+    <div class="card"><h3>Comparison requirement set</h3><p>Which fields must be present before two offers may be ranked, and which become a supplier question instead. This is what turns a price list into a comparable set.</p></div>
+    <div class="card"><h3>Classification vocabulary</h3><p>What counts as a quotation, the confidence at which a message is admitted (0.75), and what is parked for a human. Irrelevant mail is dropped by the system, not by an operator.</p></div>
+  </div>
+  <div class="glowline" style="margin:20px 0 14px"></div>
+  <div style="display:flex;flex-wrap:wrap;gap:9px">
+    <span class="chip"><b>SQLite</b> single local store, additive migrations only</span>
+    <span class="chip"><b>Field evidence</b> 51 source lines stored against values</span>
+    <span class="chip"><b>Audit trail</b> 25 recorded state changes</span>
+    <span class="chip"><b>Question sets</b> gaps that block comparison</span>
+    <span class="chip"><b>Supplier chat</b> 19 questions answered over the registers</span>
+  </div>
+  <p class="cap" style="margin-top:12px">Row counts are the prototype database's own figures, read on 4 Nov 2026.</p>
+  <div class="foot"><div class="mark"><span class="dot"></span> Knowledge base</div><div class="src">Learned from the company's files, not typed into a prompt</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">二</span>Data collection · 3 of 4</div>
+  <h1>From raw mail to a validated field, <span class="thin">in eight bounded steps</span></h1>
+  <div class="body pipe">
+    <div class="node"><div class="t">Pull</div><div class="s">incremental sync</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Parse</div><div class="s">6 local readers</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Classify</div><div class="s">gate at 0.75</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Extract</div><div class="s">schema-bound</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Validate</div><div class="s">types and rules</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Ground</div><div class="s">source line kept</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Gap</div><div class="s">what to ask</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Compare</div><div class="s">Python arithmetic</div></div>
+  </div>
+  <div class="body" style="margin-top:22px">
+    <table class="dense">
+      <thead><tr><th style="width:15%">Step</th><th style="width:33%">Tool or API used</th><th>Output, and its purpose in the agent design</th></tr></thead>
+      <tbody>
+        <tr><td>Pull</td><td>Gmail API via <code>google-api-python-client</code>, OAuth PKCE, read-only + compose scopes</td><td>Message, headers and attachments stored locally with the real send time; nothing is sent out.</td></tr>
+        <tr><td>Parse</td><td><code>python-docx</code>, <code>pypdf</code>, <code>openpyxl</code>, native <code>.eml</code> and CSV readers</td><td>Plain text and tables per document — the only material the model may quote from.</td></tr>
+        <tr><td>Classify</td><td>Pydantic AI structured output against local Ollama (<code>qwen3.5</code>), confidence gate 0.75</td><td>relevant / irrelevant / needs review / failed. Below the gate a message is parked, never silently dropped.</td></tr>
+        <tr><td>Extract</td><td>Same local model, output bound to the source's learned schema</td><td>Typed fields: price, currency, includes, not-included, transit, validity, weight and volume. Unknown stays empty.</td></tr>
+        <tr><td>Validate</td><td>Pydantic v2 models plus domain rules; currency and scope normalised in code</td><td>Malformed output is rejected and retried within a bounded limit; the raw answer never reaches a reviewer.</td></tr>
+        <tr><td>Ground</td><td>Evidence check: the quoted string must appear in the parsed text</td><td>51 evidence rows tie values to source lines. A value with no line is not a value.</td></tr>
+        <tr><td>Gap</td><td>Question-set rules over the validated fields</td><td>Only absent comparison fields become a drafted question; stated facts are never re-asked.</td></tr>
+        <tr><td>Compare</td><td>Deterministic Python ranking and totals, offline rate table</td><td>Comparable view, ranked offers and a report — the model is never asked to do arithmetic.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Preprocessing</div><div class="src">All inference local · no cloud fallback in any step</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">二</span>Data collection · 4 of 4 — how the pipeline uses it</div>
+  <h1>One pipeline, <span class="thin">from inbox to approved import</span></h1>
+  <div class="body pipe">
+    <div class="node"><div class="t">Intake</div><div class="s">Gmail + dropped files<br>PDF · DOCX · XLSX · text</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Classify</div><div class="s">is this a freight<br>quotation or reply?</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Extract</div><div class="s">Pydantic AI on local<br>Ollama, schema-checked</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Validate</div><div class="s">deterministic Python:<br>totals, currency, scope</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Gaps</div><div class="s">what is genuinely<br>missing to compare</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Draft</div><div class="s">question email to the<br>original sender</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Compare</div><div class="s">ranked offers,<br>report exported</div></div>
+    <div class="arrow">→</div>
+    <div class="node"><div class="t">Import</div><div class="s">into ERP only after<br>a human approves</div></div>
+  </div>
+  <div class="glowline"></div>
+  <div class="three">
+    <div class="card accent"><h3>Model output is untrusted by default</h3><p>An extraction is kept only after schema validation and domain validation pass, and only when the evidence line exists in the parsed source.</p></div>
+    <div class="card"><h3>Arithmetic is never the AI's</h3><p>Money totals, currency conversion to a USD view and carrier ranking are plain Python over validated values.</p></div>
+    <div class="card"><h3>Same logic on every surface</h3><p>The command line and the web console call the same service layer — no second set of rules hiding in the UI.</p></div>
+  </div>
+  <div class="two" style="margin-top:22px;gap:16px">
+    <div class="card" style="border-color:rgba(92,225,230,0.35)">
+      <div class="kicker" style="letter-spacing:0.2em">Runs on its own</div>
+      <p style="font-size:13.5px;line-height:1.55;margin-top:9px">Receive → classify → extract → validate → compute totals → detect gaps → write the draft text → match the reply → rank the offers. A worker presses nothing to start any of it.</p>
+    </div>
+    <div class="card" style="border-color:rgba(255,191,107,0.5);background:rgba(255,191,107,0.05)">
+      <div class="kicker a" style="letter-spacing:0.2em">Stays with a person</div>
+      <p style="font-size:13.5px;line-height:1.55;margin-top:9px">Approve the draft and press Send. Approve the quotation and press Import. Two decisions, both explicit, both written to the audit trail.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Architecture</div><div class="src">Local model endpoint only · no cloud fallback</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker v"><span class="cn">三</span>Analysis process · method choice</div>
+  <h1>Three methods, <span class="thin">chosen for what the question actually was</span></h1>
+  <div class="two body" style="gap:36px">
+    <div class="cards" style="gap:14px">
+      <div class="card accent"><h3>Structured field survey</h3><p>22 items — frequency, channel, format, difficulty, consequence, absent fields, tools, acceptance and barriers — because the pain was distributed across roles and its cost driver was unknown. It answers <b style="color:var(--ink)">which fields matter</b> and <b style="color:var(--ink)">what would make staff refuse the tool</b>.</p></div>
+      <div class="card"><h3>Process trace of the manual loop</h3><p>Self-reported time was not usable: 4 of 6 said it "varies significantly". So the loop was traced step by step — find, open, retype, chase, match, rank, import — and each step was scored for whether a machine can own it. This decided <b style="color:var(--ink)">what to automate versus assist</b>.</p></div>
+      <div class="card"><h3>Deterministic verification inside the agent</h3><p>Model output is treated as untrusted until it passes a schema and an evidence check. Totals, currency conversion and ranking are computed in Python. This makes every displayed number <b style="color:var(--ink)">reproducible and auditable</b> — the analysis standard the deck is held to.</p></div>
+    </div>
+    <div>
+      <div class="qhead" style="font-size:15px;margin-bottom:12px">What each answer was used to decide</div>
+      <table class="dense">
+        <thead><tr><th style="width:42%">Evidence</th><th>Design decision it drove</th></tr></thead>
+        <tbody>
+          <tr><td>Unexpected extra charge — 6 of 6</td><td>Scope becomes a first-class field: included, not included, never blended</td></tr>
+          <tr><td>Validity expires — 5 of 6</td><td>Expiry is a tracked date with a status, and it gates comparison</td></tr>
+          <tr><td>Find the missing information — 6 of 6</td><td>The gap engine and drafts are the core loop, not an add-on</td></tr>
+          <tr><td>Mailbox access accepted — 4 of 6</td><td>Read-only scope, approval before any send, nothing written silently</td></tr>
+          <tr><td>Confidentiality and misreading — 4 of 6 each</td><td>Local inference only; ungrounded values dropped, not flagged for guessing</td></tr>
+          <tr><td>Only 1 of 6 works inside ERP/TMS</td><td>File-level integration first; no dependency on a vendor API</td></tr>
+        </tbody>
+      </table>
+      <div class="est" style="margin-top:16px">
+        <div class="h">Limits of this analysis, stated plainly</div>
+        <p>n = 6 supports description, not inference: no significance test, no extrapolation to the industry, no A/B against a baseline process. Time saved is therefore a removed-task list, not a minute figure.</p>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Method choice</div><div class="src">Survey · process trace · deterministic verification</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker r"><span class="cn">三</span>Analysis process · findings 1 of 2</div>
+  <h1>Consequences in the last 12 months, <span class="thin">per respondent</span></h1>
+  <div class="two body" style="grid-template-columns: 1.35fr 1fr; gap: 40px;">
+    <div class="bars">
+      <div class="bar rose"><div class="lbl">Unexpected extra cost appeared</div><div class="track"><div class="fill" style="width:100%"></div></div><div class="val">6 of 6</div></div>
+      <div class="bar rose"><div class="lbl">Extra email exchanges had to be run</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+      <div class="bar rose"><div class="lbl">A quotation expired before it was used</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+      <div class="bar rose"><div class="lbl">Comparison and the decision were delayed</div><div class="track"><div class="fill" style="width:50%"></div></div><div class="val">3 of 6</div></div>
+      <div class="bar rose"><div class="lbl">Choosing the best offer became hard</div><div class="track"><div class="fill" style="width:33%"></div></div><div class="val">2 of 6</div></div>
+      <div class="bar rose"><div class="lbl">An error appeared while copying or calculating</div><div class="track"><div class="fill" style="width:17%"></div></div><div class="val">1 of 6</div></div>
+    </div>
+    <div>
+      <div class="card accent"><div class="num">6/6</div><div class="numlabel">reported an unexpected extra charge. Not "sometimes" — in the previous twelve months.</div></div>
+      <p class="note" style="margin-top:18px">Respondents mostly declined to give a single comparison time: 4 of 6 answered "varies significantly with the situation", 1 said under 5 minutes, 1 said 16–30 minutes. This deck therefore does not quote a savings figure in minutes — the results section shows what is removed, and labels the money estimate as an estimate.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Why it matters</div><div class="src">Freight quotation survey, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker a"><span class="cn">三</span>Analysis process · findings 2 of 2</div>
+  <h1>What quotations leave out <span class="thin">— and what the agent asks about</span></h1>
+  <p class="lede">Every line below is a field the agent treats as a gap. A gap is not a red flag for a human to fix; it is a question drafted to the supplier who sent the offer.</p>
+  <div class="body bars">
+    <div class="bar"><div class="lbl">Services not included in the quoted price</div><div class="track"><div class="fill" style="width:83%"></div></div><div class="val">5 of 6</div></div>
+    <div class="bar"><div class="lbl">Estimated transit time</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+    <div class="bar"><div class="lbl">Weight, volume and dimensions of the cargo</div><div class="track"><div class="fill" style="width:50%"></div></div><div class="val">3 of 6</div></div>
+    <div class="bar"><div class="lbl">Transport type · origin and destination · base freight price</div><div class="track"><div class="fill" style="width:33%"></div></div><div class="val">2 of 6 each</div></div>
+    <div class="bar"><div class="lbl">Pickup and final delivery included or not · customs and paperwork · validity date</div><div class="track"><div class="fill" style="width:17%"></div></div><div class="val">1 of 6 each</div></div>
+  </div>
+  <div class="glowline"></div>
+  <div class="four">
+    <div class="card"><h3>Never invented</h3><p>A field the source does not state stays empty. The model is not allowed to guess a number into a quotation.</p></div>
+    <div class="card"><h3>Asked, not assumed</h3><p>Each gap becomes a plain business question in a draft to the original sender.</p></div>
+    <div class="card"><h3>Grounded</h3><p>Every extracted value keeps the source line it came from, so a person can check it in one look.</p></div>
+    <div class="card"><h3>Answered</h3><p>The supplier's reply is matched back to that quotation and produces a new version — history is kept.</p></div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Gap handling</div><div class="src">Freight quotation survey, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker v"><span class="cn">三</span>Analysis process · mind map</div>
+  <h1>How four survey questions <span class="thin">became a design</span></h1>
+  <div class="body" style="margin-top:18px">
+    <svg viewBox="0 0 1150 404" width="1150" height="404" role="img" aria-label="Mind map from survey evidence to design decisions">
+      <defs>
+        <linearGradient id="mlink" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#8b7cff" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#5ce1e6" stop-opacity="0.9"/>
+        </linearGradient>
+      </defs>
+      <rect x="6" y="170" width="212" height="64" rx="18" fill="rgba(255,255,255,0.07)" stroke="rgba(92,225,230,0.55)"/>
+      <text x="112" y="196" text-anchor="middle" fill="#eef2ff" font-size="14.5" font-weight="700">Quotation handling is</text>
+      <text x="112" y="216" text-anchor="middle" fill="#eef2ff" font-size="14.5" font-weight="700">manual and costly</text>
+      <g fill="none" stroke="url(#mlink)" stroke-width="1.8">
+        <path d="M218 202 C 250 202, 250 42, 286 42"/>
+        <path d="M218 202 C 250 202, 250 132, 286 132"/>
+        <path d="M218 202 C 250 202, 250 262, 286 262"/>
+        <path d="M218 202 C 250 202, 250 352, 286 352"/>
+      </g>
+      <g font-size="13.5" font-weight="650" fill="#eef2ff" text-anchor="middle">
+        <rect x="286" y="20" width="214" height="44" rx="14" fill="rgba(139,124,255,0.16)" stroke="rgba(139,124,255,0.5)"/>
+        <text x="393" y="47">Where offers arrive</text>
+        <rect x="286" y="110" width="214" height="44" rx="14" fill="rgba(139,124,255,0.16)" stroke="rgba(139,124,255,0.5)"/>
+        <text x="393" y="137">What is missing</text>
+        <rect x="286" y="240" width="214" height="44" rx="14" fill="rgba(255,191,107,0.14)" stroke="rgba(255,191,107,0.45)"/>
+        <text x="393" y="267">What it costs</text>
+        <rect x="286" y="330" width="214" height="44" rx="14" fill="rgba(255,191,107,0.14)" stroke="rgba(255,191,107,0.45)"/>
+        <text x="393" y="357">What staff will accept</text>
+      </g>
+      <g stroke="rgba(255,255,255,0.22)" stroke-width="1.3">
+        <path d="M500 42 H 528"/><path d="M500 132 H 528"/><path d="M500 262 H 528"/><path d="M500 352 H 528"/>
+      </g>
+      <g font-size="12.5">
+        <text x="536" y="24" fill="#a6b0cc">Corporate inbox 5 of 6 · WhatsApp 2 of 6 · quote written in the body 3 of 6</text>
+        <text x="536" y="44" fill="#a6b0cc">PDF 5 of 6 · plain text 3 of 6 · Excel 2 of 6 · Word 2 of 6 · scanned 1 of 6</text>
+        <text x="536" y="66" fill="#5ce1e6">→ one intake path, six local readers, original send time kept</text>
+        <text x="536" y="114" fill="#a6b0cc">Services not included 5 of 6 · transit time 4 of 6 · weight and volume 3 of 6</text>
+        <text x="536" y="134" fill="#a6b0cc">Reply threads for the same shipment hard to track 4 of 6</text>
+        <text x="536" y="156" fill="#5ce1e6">→ the gap engine asks the supplier and never invents a value</text>
+        <text x="536" y="244" fill="#a6b0cc">Unexpected extra charge 6 of 6 · extra email rounds 4 of 6</text>
+        <text x="536" y="264" fill="#a6b0cc">Quote expired before a decision 5 of 6 · delayed choice 3 of 6</text>
+        <text x="536" y="286" fill="#ffbf6b">→ scope and validity become tracked fields, watched not rediscovered</text>
+        <text x="536" y="334" fill="#a6b0cc">Some mailbox connection accepted 4 of 6 · barriers: confidentiality 4 of 6</text>
+        <text x="536" y="354" fill="#a6b0cc">Fear of the model misreading 4 of 6 · external servers 3 of 6</text>
+        <text x="536" y="376" fill="#ffbf6b">→ read-only scopes, local inference, approval before any send or write</text>
+      </g>
+    </svg>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Analysis flow</div><div class="src">Survey aggregates, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker a"><span class="cn">三</span>Analysis process · worked data example</div>
+  <h1>One mailbox, end to end: <span class="thin">what the machine actually recorded</span></h1>
+  <p class="lede">Not a hypothetical pipeline. These are the row counts sitting in the prototype database this morning, and they are the numbers every later claim in this deck is checked against.</p>
+  <div class="two body" style="gap:38px">
+    <div>
+      <div class="bars tight">
+        <div class="bar"><div class="lbl">Messages pulled from the mailbox</div><div class="track"><div class="fill" style="width:100%"></div></div><div class="val">102</div></div>
+        <div class="bar rose"><div class="lbl">Recognised as not a quotation</div><div class="track"><div class="fill" style="width:91%"></div></div><div class="val">93</div></div>
+        <div class="bar"><div class="lbl">Worked as quotation material</div><div class="track"><div class="fill" style="width:9%"></div></div><div class="val">9</div></div>
+        <div class="bar"><div class="lbl">Documents and mails taken into intake</div><div class="track"><div class="fill" style="width:6%"></div></div><div class="val">6</div></div>
+        <div class="bar"><div class="lbl">Quotations extracted (3 versions kept)</div><div class="track"><div class="fill" style="width:3%"></div></div><div class="val">3</div></div>
+        <div class="bar"><div class="lbl">Field values tied to a source line</div><div class="track"><div class="fill" style="width:50%"></div></div><div class="val">51</div></div>
+        <div class="bar"><div class="lbl">Approved writes into a register</div><div class="track"><div class="fill" style="width:6%"></div></div><div class="val">6</div></div>
+        <div class="bar"><div class="lbl">Audit events recorded</div><div class="track"><div class="fill" style="width:25%"></div></div><div class="val">25</div></div>
+        <div class="bar"><div class="lbl">Questions answered by the agent</div><div class="track"><div class="fill" style="width:19%"></div></div><div class="val">19</div></div>
+      </div>
+      <p class="note" style="margin-top:14px">Bars are counts, not percentages. The long 93 bar is the point: most of a working mailbox is noise a person used to read and dismiss.</p>
+    </div>
+    <div>
+      <table class="dense">
+        <thead><tr><th style="width:44%">Stage</th><th>What the record shows</th></tr></thead>
+        <tbody>
+          <tr><td>Classification split</td><td>93 ignored · 4 drafts ready · 4 held for review · 1 reply waiting to be linked</td></tr>
+          <tr><td>Intake outcome</td><td>6 items: 3 judged relevant, 3 parked for review — the gate is visible, not silent</td></tr>
+          <tr><td>Versioning</td><td>3 quotations with 3 stored versions; reprocessing never overwrites history</td></tr>
+          <tr><td>Evidence density</td><td>51 rows over 3 quotations — roughly 17 grounded values each, with the line it came from</td></tr>
+          <tr><td>Human actions</td><td>6 approved database writes, each with a backup copy and an audit event</td></tr>
+          <tr><td>Agent use</td><td>19 questions answered against the connected registers, with citations</td></tr>
+        </tbody>
+      </table>
+      <div class="card" style="margin-top:16px;padding:14px 18px">
+        <p style="font-size:13.5px;line-height:1.5">The one honest gap here: <b style="color:var(--ink)">that single unlinked reply</b> is a real limitation, carried on the problems page rather than hidden.</p>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Worked example</div><div class="src">Prototype database, read 4 Nov 2026 · supplier names in the UI are fictional</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">四</span>Innovation and unique view · 1 of 2</div>
+  <h1>Two things <span class="thin">quotation tools do not do</span></h1>
+  <div class="body two" style="gap:36px">
+    <div>
+      <div class="card accent" style="padding:20px 22px">
+        <h3 style="font-size:19px">1 · The model never owns a number</h3>
+        <p style="margin-top:10px">Extraction is schema-bound, output is rejected until it validates, and every accepted value carries the source line it was read from. Totals, currency conversion and the ranking of offers are computed in Python — the language model is never asked to do arithmetic, and a value with no evidence stays empty instead of being guessed.</p>
+        <p style="margin-top:8px;color:var(--cyan)">Advantage: a reviewer can audit any figure back to a sentence in the supplier's own email, which is what makes the output usable for a commercial decision rather than a suggestion.</p>
+      </div>
+      <div class="glowline" style="margin:18px 0"></div>
+      <div class="card" style="padding:20px 22px">
+        <h3 style="font-size:19px">2 · Reading is autonomous, action is gated</h3>
+        <p style="margin-top:10px">Nobody presses a button to start extraction. New mail is queued and read oldest-first, one message at a time, and the page updates itself when the work is done. Everything that touches the outside world — sending a question, writing to a register — waits for a named human action and is recorded afterwards.</p>
+        <p style="margin-top:8px;color:var(--cyan)">Advantage: the transcription and chasing workload disappears while accountability stays exactly where the industry needs it.</p>
+      </div>
+    </div>
+    <div>
+      <div class="four" style="grid-template-columns:1fr 1fr;gap:12px">
+        <div class="card" style="padding:14px 18px"><div class="num small">0</div><div class="numlabel" style="margin-top:5px">clicks needed to start extraction</div></div>
+        <div class="card" style="padding:14px 18px"><div class="num small">1</div><div class="numlabel" style="margin-top:5px">email in the model at a time, oldest first</div></div>
+      </div>
+      <div class="qhead" style="font-size:15px;margin:20px 0 12px">The loop that closes itself</div>
+      <div class="pipe" style="flex-direction:column;gap:8px;align-items:stretch">
+        <div class="node" style="text-align:left;padding:10px 14px"><span class="t">Ask</span> <span class="s" style="display:inline;margin-left:8px">question drafted only for fields genuinely absent</span></div>
+        <div class="node" style="text-align:left;padding:10px 14px"><span class="t">Reply</span> <span class="s" style="display:inline;margin-left:8px">the supplier's answer is matched back to the offer it answers</span></div>
+        <div class="node" style="text-align:left;padding:10px 14px"><span class="t">Extract · update</span> <span class="s" style="display:inline;margin-left:8px">a new version, history preserved</span></div>
+        <div class="node" style="text-align:left;padding:10px 14px"><span class="t">Validate</span> <span class="s" style="display:inline;margin-left:8px">schema, evidence, then comparison</span></div>
+        <div class="node" style="text-align:left;padding:10px 14px"><span class="t">Rank · report</span> <span class="s" style="display:inline;margin-left:8px">deterministic, then a human approves the import</span></div>
+      </div>
+      <p class="note" style="margin-top:14px">No step in this loop asks the worker to reconfirm a fact the supplier already stated. That rule came directly from the field trace.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Innovation</div><div class="src">Evidence-grounded extraction · autonomous reading, gated action</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker a"><span class="cn">四</span>Innovation and unique view · 2 of 2</div>
+  <h1>Where the disciplines meet, <span class="thin">and what each one contributed in code</span></h1>
+  <p class="lede">The interesting part of this problem sits between fields, and no single discipline would have solved it the way it is solved here.</p>
+  <div class="body four" style="gap:16px">
+    <div class="card"><h3>International logistics</h3><p>What a freight quote actually means: included and excluded services, transit, validity, currency, lane and port naming.</p><p style="margin-top:8px;color:var(--cyan)">Contribution: the field set and the rule that scope is compared, never blended.</p></div>
+    <div class="card"><h3>Data engineering</h3><p>Schema learned from the file, additive migrations, idempotent import, backup before write, an audit row per state change.</p><p style="margin-top:8px;color:var(--cyan)">Contribution: reprocessing creates a version instead of overwriting history.</p></div>
+    <div class="card"><h3>AI engineering</h3><p>Structured output over a local model, bounded retries, a confidence gate, and a hard rule that unvalidated output never reaches a reviewer.</p><p style="margin-top:8px;color:var(--cyan)">Contribution: inference stays on the machine; no cloud fallback exists in the code path.</p></div>
+    <div class="card"><h3>Human–computer interaction</h3><p>Review-first screens, readable labels instead of enum identifiers, status shown in arrival order, no dark patterns that pre-approve anything.</p><p style="margin-top:8px;color:var(--cyan)">Contribution: the human keeps approve, send and import as three separate deliberate actions.</p></div>
+  </div>
+  <div class="glowline" style="margin:20px 0 14px"></div>
+  <div class="two" style="gap:34px">
+    <div class="card" style="padding:16px 20px"><h3>Business process and cost</h3><p>The survey's 6-of-6 unexpected charge is a commercial-loss event, not an annoyance — so the tool is judged by whether it catches scope and expiry before a decision is made.</p></div>
+    <div class="card" style="padding:16px 20px"><h3>Why the combination matters</h3><p>A logistics specialist would have built a form. An AI specialist would have built a chatbot that guesses. The value came from making the model's output pass an engineer's validation and a practitioner's review.</p></div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Interdisciplinary view</div><div class="src">Logistics · data engineering · AI · interaction design</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">五</span>Results and suggestions · 1 of 5 — why the numbers can be trusted</div>
+  <h1>Numbers stay numbers, <span class="thin">and every one has a source line</span></h1>
+  <div class="two body" style="grid-template-columns: 1fr 1.05fr; gap: 44px;">
+    <div>
+      <ul class="tick">
+        <li><b>Original currency and amount are preserved.</b> The USD view is an additional column, computed offline — never a replacement for what the carrier quoted.</li>
+        <li><b>Totals and ranking are deterministic.</b> Money arithmetic and the best-offer order are Python results over validated fields.</li>
+        <li><b>Unknown is empty, not invented.</b> A missing value shows as not stated and becomes a supplier question.</li>
+        <li><b>Scope is compared, not blended.</b> Pickup, delivery, customs and extras are recorded as included or not, so two prices mean the same thing.</li>
+        <li><b>Expiry is tracked.</b> The validity date is a field with a status — the survey's biggest cost driver gets watched, not rediscovered.</li>
+      </ul>
+    </div>
+    <div>
+      <div class="mock">
+        <div class="mbar"><i></i><i></i><i></i><span>Review &amp; Quotations · Velnex Freight — CN → AZ</span></div>
+        <div class="mbody">
+          <div class="field"><div class="k">Base freight</div><div class="v"><em>12 400 CNY</em> · USD view 1 736</div></div>
+          <div class="field"><div class="k">Includes</div><div class="v">origin handling · transit 28 days</div></div>
+          <div class="field"><div class="k">Not included</div><div class="v">destination delivery · customs clearance</div></div>
+          <div class="field"><div class="k">Validity</div><div class="v">until 14 Nov 2026</div></div>
+          <div class="field"><div class="k">Transit time</div><div class="v">not stated → drafted to sender</div></div>
+          <div class="glowline" style="margin:10px 0"></div>
+          <div class="ev"><b style="color:var(--muted)">Evidence</b><br>"…ocean freight 12,400 CNY / 40HC, THC at origin included, transit ±28 days…"</div>
+          <div class="ev" style="margin-top:6px">"…valid until 14.11.2026, destination delivery and customs NOT included…"</div>
+        </div>
+      </div>
+      <p class="cap">Illustrative card. Each value carries the line it was read from; a value with no line stays empty.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Evidence and money</div><div class="src">Money: original amount kept · USD computed</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker a"><span class="cn">五</span>Results and suggestions · 2 of 5</div>
+  <h1>The manual work that disappears, <span class="thin">step by step</span></h1>
+  <div class="body two" style="gap: 40px;">
+    <div>
+      <table class="dense">
+        <thead><tr><th style="width:46%">Step in today's loop</th><th>Who does it now</th><th>After the agent</th></tr></thead>
+        <tbody>
+          <tr><td>Find quotation mail in several channels</td><td class="no">Worker</td><td class="yes">Sync + classifier</td></tr>
+          <tr><td>Open each attachment or mail body</td><td class="no">Worker</td><td class="yes">Parsers + reader queue</td></tr>
+          <tr><td>Retype fields into a comparison sheet</td><td class="no">Worker</td><td class="yes">Extraction with evidence</td></tr>
+          <tr><td>Convert currencies to compare</td><td class="no">Worker</td><td class="yes">Deterministic USD view</td></tr>
+          <tr><td>Notice what is missing and email for it</td><td class="no">Worker</td><td class="yes">Gap engine drafts it</td></tr>
+          <tr><td>Match replies back to the right offer</td><td class="no">Worker</td><td class="yes">Reply linking, new version</td></tr>
+          <tr><td>Rank offers</td><td class="no">Worker</td><td class="yes">Python ranking, report</td></tr>
+          <tr><td>Approve the quotation</td><td class="yes">Worker</td><td class="yes">Worker — kept on purpose</td></tr>
+          <tr><td>Press Send on the clarification email</td><td class="yes">Worker</td><td class="yes">Worker — kept on purpose</td></tr>
+          <tr><td>Press Import into ERP</td><td class="no">Worker retypes</td><td class="yes">Worker approves, agent writes</td></tr>
+        </tbody>
+      </table>
+      <div class="card" style="margin-top:12px;padding:13px 18px">
+        <p style="font-size:13.5px;line-height:1.5">Net change: <b style="color:var(--ink)">seven transcription and chasing tasks move to the system</b>, three decisions stay with a person — approve, press Send, press Import. That is the difference between working a quotation and supervising one.</p>
+      </div>
+    </div>
+    <div>
+      <div class="card accent"><h3>Observed on the prototype, one mailbox</h3><p style="font-size:14px;line-height:1.6">102 inbox messages pulled · 93 recognised as not a quotation and set aside without a human look · 4 arriving as quotation drafts ready to send, 4 held for human review, 1 supplier reply waiting to be linked · the rest queued oldest-first and read one at a time. The worker's remaining job is judgement, not transcription.</p></div>
+      <div class="est" style="margin-top:12px">
+        <div class="h">Estimate, with its assumptions</div>
+        <p>If a request needs 3 supplier offers, and 4 of 6 ran extra email rounds while 6 of 6 met an unexpected charge a scope field would have flagged, the removed work is transcription, chasing and sheet-building. We put no minute figure on it: the survey itself refused a single time ("varies significantly", 4 of 6), and only a measured run on a live lane would give one.</p>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Manual work</div><div class="src">Prototype observation + survey, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">五</span>Results and suggestions · 3 of 5</div>
+  <h1>Would they use it? <span class="thin">Six companies, asked directly</span></h1>
+  <div class="two body" style="gap: 40px;">
+    <div>
+      <div class="four" style="grid-template-columns:1fr 1fr;gap:12px">
+        <div class="card" style="padding:14px 18px"><div class="num small" style="font-size:46px">4.2 <span style="font-size:22px;color:var(--muted)">of 5</span></div><div class="numlabel" style="margin-top:5px">mean usefulness rating; 5 of 6 scored 4 or 5</div></div>
+        <div class="card" style="padding:14px 18px"><div class="num small" style="font-size:46px">5/6</div><div class="numlabel" style="margin-top:5px">want a demo of the working prototype</div></div>
+        <div class="card" style="padding:14px 18px"><div class="num small" style="font-size:46px">4/6</div><div class="numlabel" style="margin-top:5px">accept a mailbox connection in some form</div></div>
+        <div class="card" style="padding:14px 18px"><div class="num small" style="font-size:46px">5/6</div><div class="numlabel" style="margin-top:5px">agree to a follow-up conversation</div></div>
+      </div>
+      <div class="glowline" style="margin:16px 0"></div>
+      <div class="bars" style="gap:9px">
+        <div class="bar"><div class="lbl">Find the missing information</div><div class="track"><div class="fill" style="width:100%"></div></div><div class="val">6 of 6</div></div>
+        <div class="bar"><div class="lbl">Detect quotations from email automatically</div><div class="track"><div class="fill" style="width:83%"></div></div><div class="val">5 of 6</div></div>
+        <div class="bar"><div class="lbl">Send questions after staff approval</div><div class="track"><div class="fill" style="width:83%"></div></div><div class="val">5 of 6</div></div>
+        <div class="bar"><div class="lbl">Produce the final comparison report</div><div class="track"><div class="fill" style="width:83%"></div></div><div class="val">5 of 6</div></div>
+        <div class="bar"><div class="lbl">Prepare questions · match replies to offers</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6 each</div></div>
+      </div>
+      <p class="note" style="margin-top:12px">All four top requests are built and running. One request we have not built: sending enquiries straight into carrier web portals (1 respondent).</p>
+    </div>
+    <div>
+      <div class="card accent" style="padding:20px 22px">
+        <h3 style="font-size:19px">What the answers told the design to do</h3>
+        <ul class="tick" style="margin-top:12px;gap:8px">
+          <li style="font-size:13.5px"><b>6 of 6 lose money to charges they did not expect</b> → scope is a first-class field: included, not included, never blended.</li>
+          <li style="font-size:13.5px"><b>5 of 6 cite expired validity</b> → validity is a tracked date with a status, and expiry drives the comparison order.</li>
+          <li style="font-size:13.5px"><b>The top request is finding missing information</b> → the gap engine and supplier drafts became the core loop, not an add-on.</li>
+          <li style="font-size:13.5px"><b>Only 4 of 6 accept an unguarded mailbox</b> → read-only scope, approval before send, nothing written without a human action.</li>
+        </ul>
+        <p style="font-size:12.5px;color:var(--muted);margin-top:12px;line-height:1.45">Each design rule on the following pages traces back to one of these answers.</p>
+      </div>
+      <p class="note" style="margin-top:14px">Survey window 22–26 Oct 2026 · n = 6 · aggregates only; respondent contact details excluded.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Demand evidence</div><div class="src">Freight quotation survey, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker r"><span class="cn">五</span>Results and suggestions · 4 of 5</div>
+  <h1>What does not work well yet, <span class="thin">and what we would do about it</span></h1>
+  <div class="body two" style="gap:34px">
+    <div class="cards" style="gap:13px">
+      <div class="card"><h3>1 · A supplier reply that does not identify its quotation</h3><p>Observed live: one inbound reply sits parked as <em>reply needs linking</em> because nothing in the thread ties it to the offer it answers.</p><p style="margin-top:7px;color:var(--cyan)">Proposal: pull any quote reference from the reply, match on supplier, lane and currency, and show the candidates for one click of confirmation. Feasibility: high — the data is already stored.</p></div>
+      <div class="card"><h3>2 · Reading is slow when the mailbox is busy</h3><p>Roughly 1–4 minutes per email on the local model, so a 100-message backlog is measured in hours, not seconds.</p><p style="margin-top:7px;color:var(--cyan)">Proposal: parse attachments only when a quotation is detected, and use a smaller model for classification. Feasibility: medium-high, no architectural change.</p></div>
+      <div class="card"><h3>3 · Scanned quotes and chat screenshots are unreadable</h3><p>1 of 6 respondents receives scanned images; local readers extract nothing from a picture, so those offers never enter the comparison.</p><p style="margin-top:7px;color:var(--cyan)">Proposal: a local OCR stage feeding the same evidence rule. Feasibility: medium; accuracy on freight tables is the risk.</p></div>
+    </div>
+    <div>
+      <div class="card" style="padding:16px 20px"><h3>4 · The rate table goes stale</h3><p>Conversion uses a bundled table with an as-of date (3 Nov 2026); left alone, the USD view drifts from the market.</p><p style="margin-top:7px;color:var(--cyan)">Proposal: refresh from an approved offline file with the date shown next to every converted figure. Never a live call — that would break the local-only rule.</p></div>
+      <div class="card" style="margin-top:14px;padding:16px 20px"><h3>5 · One mailbox, one provider</h3><p>Intake is Gmail today; 2 of 6 said offers also arrive on WhatsApp, which the system cannot see.</p><p style="margin-top:7px;color:var(--cyan)">Proposal: keep the same intake contract and add drag-and-drop for exported chats before any vendor integration.</p></div>
+      <div class="est" style="margin-top:16px">
+        <div class="h">How we would prove the next version</div>
+        <p>Run one lane for two weeks and report four measures from the queue log: minutes from arrival to a review-ready card, share of messages needing no human touch, values rejected for missing evidence, expiry warnings raised before a decision. The prototype records all four; only the reporting is missing.</p>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Limitations</div><div class="src">Every item here is observed in the running prototype</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">五</span>Results and suggestions · 5 of 5</div>
+  <h1>Privacy and control <span class="thin">are the design, not the policy document</span></h1>
+  <p class="lede">Six companies were asked what would block a system like this. These are their answers, matched to what the prototype actually does.</p>
+  <div class="body two" style="gap: 30px;">
+    <div class="bars tight">
+      <div class="bar rose"><div class="lbl">Data confidentiality and security</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+      <div class="bar rose"><div class="lbl">Granting access to the mailbox</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+      <div class="bar rose"><div class="lbl">The AI misreading and drawing a wrong conclusion</div><div class="track"><div class="fill" style="width:67%"></div></div><div class="val">4 of 6</div></div>
+      <div class="bar rose"><div class="lbl">Commercial data leaving to external servers</div><div class="track"><div class="fill" style="width:50%"></div></div><div class="val">3 of 6</div></div>
+      <div class="bar rose"><div class="lbl">IT approval · integrating with existing ERP/TMS</div><div class="track"><div class="fill" style="width:33%"></div></div><div class="val">2 of 6 each</div></div>
+    </div>
+    <div>
+      <div class="ask" style="margin-bottom:16px"><div class="q">"Confidentiality"</div><div class="a">The console binds to 127.0.0.1. Document text stays on the machine and is sent only to the Ollama endpoint you configured.</div></div>
+      <div class="ask" style="margin-bottom:16px"><div class="q">"No data to external servers"</div><div class="a">Local model only. There is no cloud fallback path in the product, and no browser-to-model channel.</div></div>
+      <div class="ask" style="margin-bottom:16px"><div class="q">"Mailbox access"</div><div class="a">Read plus draft-scope OAuth, revoked when you disconnect. Clearing quotation data never signs you out; the connection re-attaches itself on the next start.</div></div>
+      <div class="ask"><div class="q">"The AI could be wrong"</div><div class="a">Unvalidated output is dropped, values need a source line, arithmetic is Python, and nothing leaves the building — an email is sent only when a person presses Send, an import only when a person approves it.</div></div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Security</div><div class="src">Freight quotation survey, 22–26 Oct 2026, n = 6</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">六</span>Application results · 1 of 2</div>
+  <h1>Talk to the registers you already keep, <span class="thin">inside the console</span></h1>
+  <p class="lede">Questions are asked against the connected registers. The model words the answer; the figures behind it come from validated fields, and each reply names the records it was built from.</p>
+  <div class="two body" style="gap:36px">
+    <div>
+      <div class="mock">
+        <div class="mbar"><i></i><i></i><i></i><span>Supplier Agent · ask the connected databases</span></div>
+        <div class="mbody">
+          <div class="mrow"><div style="max-width:78%"><span style="color:var(--dim);font-size:10.5px;letter-spacing:0.1em;text-transform:uppercase">You</span><br>Which quotation is the best option?</div><span class="pill done">answered</span></div>
+          <div class="mrow"><div style="max-width:78%"><span style="color:var(--dim);font-size:10.5px;letter-spacing:0.1em;text-transform:uppercase">Agent</span><br>Velnex Freight, CN → AZ, 12 400 CNY — USD view 1 736. First because origin handling is included and validity runs to 14 Nov 2026. Ortavio Cargo converts 96 cheaper but states no transit time, so it is not ranked as comparable.</div></div>
+          <div class="ev" style="margin-top:8px">Citations: 3 quotation records · 2 field-evidence rows · register "rate register", 412 records</div>
+          <div class="btnrow" style="margin-top:10px;flex-wrap:wrap;gap:6px">
+            <span class="btn ghost">Which supplier offers the lowest price?</span><span class="btn ghost">Which supplier offers the fastest delivery?</span>
+          </div>
+        </div>
+      </div>
+      <p class="cap">Illustrative screen, rebuilt from the running application. 19 questions are already recorded in the prototype's chat history.</p>
+    </div>
+    <div class="cards" style="gap:13px;align-self:start">
+      <div class="card accent"><h3>What the console is</h3><p>A local web workspace on one address: pulled mail, review cards with evidence, drafts per quotation, ranking, connected registers and this chat. Every action also exists as a command, so nothing is web-only.</p></div>
+      <div class="card"><h3>What the chat does not do</h3><p>It does not compute. Ranking, converted figures and expiry state come from validated records; the model only words the answer, and that wording is checked so no number changes on the way out.</p></div>
+      <div class="card"><h3>What a reviewer sees</h3><p>The question, the answer, the records behind it, and for every extracted field the sentence it was read from. No supporting record returns "not stated", never a guess.</p></div>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Dialogue interface</div><div class="src">Freight Quotation Agent · v1 prototype, Nov 2026</div></div>
+</section>
+
+<section class="page">
+  <div class="kicker"><span class="cn">六</span>Application results · 2 of 2</div>
+  <h1>Four prompts, <span class="thin">and what the agent returns</span></h1>
+  <p class="lede">These are the suggestions built into the interface, not written for this deck. Each answer below is the shape the prototype produces from validated fields; figures use the fictional demo suppliers.</p>
+  <div class="body two" style="gap:22px">
+    <div class="ask"><div class="q">"Which quotation is the best option?"</div><div class="a"><b style="color:var(--ink)">Returns:</b> the ranked first offer with the reason — comparable scope plus validity date — and the names of offers excluded from the ranking because a required field is absent. <span style="color:var(--cyan)">Citations: quotation records and evidence rows.</span></div></div>
+    <div class="ask"><div class="q">"Which supplier offers the lowest price?"</div><div class="a"><b style="color:var(--ink)">Returns:</b> the lowest converted figure with the original currency and amount shown beside it, plus a note where two prices are not comparable because one includes services the other does not.</div></div>
+    <div class="ask"><div class="q">"Which supplier offers the fastest delivery?"</div><div class="a"><b style="color:var(--ink)">Returns:</b> shortest stated transit among relevant offers, and — where transit was never stated — the fact that a question has already been drafted to that sender rather than an invented number.</div></div>
+    <div class="ask"><div class="q">"Which quotation has the longest validity period?"</div><div class="a"><b style="color:var(--ink)">Returns:</b> the latest expiry date with the days remaining, and which offers have already expired — the survey's biggest cost driver, answered as a field rather than a memory.</div></div>
+  </div>
+  <div class="glowline" style="margin:20px 0 16px"></div>
+  <div class="two" style="gap:34px">
+    <div class="card" style="padding:16px 20px">
+      <h3>Live agent for review</h3>
+      <p style="margin-top:8px">The reviewer demo uses fictional suppliers and a separate synthetic register, with no mailbox connection or company data.</p>
+      <p style="margin-top:8px;color:var(--cyan)"><b>Live demo:</b> <a href="https://pacifism-sister-camcorder.ngrok-free.dev/" style="color:var(--cyan);text-decoration:underline;text-underline-offset:3px">https://pacifism-sister-camcorder.ngrok-free.dev</a></p>
+      <p style="margin-top:8px;color:var(--amber)">Judge sign-in details are supplied separately. The production workspace stays local and private.</p>
+    </div>
+    <div class="card" style="padding:16px 20px">
+      <h3>What a reviewer can do in two minutes</h3>
+      <p style="margin-top:8px">Ask the four questions above and read the citations · open a review card and trace a value to its source line · inspect a draft for a field marked not stated · compare compatible offers in the synthetic register.</p>
+      <p style="margin-top:8px;color:var(--cyan)">Everything else in the deck is the plumbing behind those four screens.</p>
+    </div>
+  </div>
+  <div class="foot"><div class="mark"><span class="dot"></span> Prompts and access</div><div class="src">Prompts shipped in the interface · demo data set, fictional suppliers</div></div>
+</section>
+</body>
+</html>

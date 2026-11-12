@@ -1456,10 +1456,10 @@ def chat_supplier_databases(settings: Settings, question: str, database_id: str 
             findings, citations = _finding_records(settings, question_l, database_id)
     wording = "plain"
     answer = findings
-    if on_topic and intent != "off_topic" and database_id is None:
+    if on_topic and intent != "off_topic":
         try:
             answer = phrase(settings, question=question, findings=findings)
-            wording = "local-model"
+            wording = "model"
         except ModelUnavailableError as exc:
             logger.info("chat wording fell back to the plain answer: %s", exc)
     now = utcnow_iso()

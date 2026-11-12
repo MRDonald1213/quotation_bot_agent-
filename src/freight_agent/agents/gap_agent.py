@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 import httpx2
+from openai import APIError as OpenAIAPIError
 from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
@@ -84,11 +85,13 @@ def word_questions(agent: Agent, shipment: Shipment, analysis: GapAnalysisResult
     )
     try:
         result = GapAnalysisResult.model_validate(agent.run_sync(user_prompt).output)
-    except (httpx2.HTTPError, ModelHTTPError, ConnectionError, TimeoutError) as exc:
+    except (httpx2.HTTPError, ModelHTTPError, OpenAIAPIError, ConnectionError, TimeoutError) as exc:
+        provider = "local Ollama" if settings.active_llm_provider == "ollama" else "configured OpenAI-compatible endpoint"
+        remedy = ("Start `ollama serve` and confirm the model with `ollama list`."
+                  if settings.active_llm_provider == "ollama"
+                  else "Check LLM_BASE_URL, LLM_MODEL, and the configured model API key on the server.")
         raise ModelUnavailableError(
-            f"Local Ollama is unavailable at {settings.ollama_base_url} for model "
-            f"{settings.ollama_model!r}. Start `ollama serve`, check `ollama list`, "
-            "and pull/configure the selected model before retrying clarification generation."
+            f"The {provider} did not answer for model {settings.active_llm_model!r}. {remedy}"
         ) from exc
     except (UnexpectedModelBehavior, ValidationError):
         return analysis
