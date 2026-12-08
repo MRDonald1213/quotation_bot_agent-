@@ -42,20 +42,20 @@ def _database_text(database: SupplierDatabaseRow) -> str:
 
 def route_databases(settings: Settings, text: str) -> tuple[list[dict], str | None, float]:
     """Route every confirmed quotation to the one canonical supplier master."""
-    from .supplier_databases import (SUPPLIER_MASTER_FILE, connect_supplier_database_path,
-                                     refresh_canonical_supplier_schema)
+    from .supplier_databases import connect_supplier_database_path, refresh_canonical_supplier_schema
 
+    master_file = settings.project_supplier_master_csv_path
     with get_session(settings) as session:
         row = session.scalar(select(SupplierDatabaseRow).where(
             SupplierDatabaseRow.status == "active",
-            SupplierDatabaseRow.csv_path == str(SUPPLIER_MASTER_FILE.resolve()),
+            SupplierDatabaseRow.csv_path == str(master_file),
         ).order_by(SupplierDatabaseRow.created_at).limit(1))
         database_id = row.id if row else None
         database_name = row.name if row else None
-    if database_id is None and SUPPLIER_MASTER_FILE.is_file():
+    if database_id is None and master_file.is_file():
         try:
             connected = connect_supplier_database_path(
-                settings, str(SUPPLIER_MASTER_FILE), name="Supplier Master Database",
+                settings, str(master_file), name="Supplier Master Database",
                 description="One unified supplier and freight quotation master table.",
                 category="Supplier master", routing_aliases=["freight quotation", "supplier quote", "carrier offer"],
             )
@@ -77,7 +77,7 @@ def route_databases(settings: Settings, text: str) -> tuple[list[dict], str | No
                 other.updated_at = utcnow_iso()
                 session.add(AuditEventRow(id=str(uuid4()), entity_type="supplier_database", entity_id=other.id,
                     action="retired_missing_canonical_master",
-                    details_json=json.dumps({"canonical_file": str(SUPPLIER_MASTER_FILE)}), created_at=other.updated_at))
+                    details_json=json.dumps({"canonical_file": str(master_file)}), created_at=other.updated_at))
             if others:
                 session.commit()
         return [], None, 0.0
@@ -334,7 +334,12 @@ def _quotation_facts(session, quote: QuotationRow | None) -> dict[str, tuple[str
     return result
 
 
-def _match_database_record(schema: list[dict], proposed: dict[str, str], text: str,
+def supplier_name_key(name: str) -> str:
+    """Normalize spelling separators while preserving letters in supplier names."""
+    return "".join(char for char in str(name or "").casefold() if char.isalnum())
+
+
+def _match_database_record(schema: list[dict], proposed: dict[str, str], _text: str,
                            database: SupplierDatabaseRow) -> tuple[dict[str, str], dict[str, str], dict[str, str] | None]:
     database_path = Path(database.csv_path)
     if not database_path.is_file():
@@ -352,22 +357,13 @@ def _match_database_record(schema: list[dict], proposed: dict[str, str], text: s
             if "supplier" in key.lower() or "company" in key.lower() or "vendor" in key.lower():
                 proposed_supplier = str(value).strip().lower()
                 break
-    if not proposed_supplier:
-        source_lower = text.lower()
-        for row in rows:
-            supplier = str(row.get("Supplier_Name") or row.get("supplier_name") or "").strip()
-            if supplier and supplier.lower() in source_lower:
-                matched = {key: str(row.get(key) or "").strip() for key in supplier_fields if str(row.get(key) or "").strip()}
-                return matched, {
-                    key: f"Matched supplier master field for {supplier}; not quotation evidence"
-                    for key in matched
-                }, row
-
-    normalize = lambda value: re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+    supplier_key = supplier_name_key(proposed_supplier)
+    if not supplier_key:
+        return {}, {}, None
     matches = []
     for row in rows:
         supplier = str(row.get("Supplier_Name") or row.get("supplier_name") or "").strip().lower()
-        if supplier and proposed_supplier and normalize(supplier) == normalize(proposed_supplier):
+        if supplier_name_key(supplier) == supplier_key:
             matches.append(row)
     if not matches:
         return {}, {}, None

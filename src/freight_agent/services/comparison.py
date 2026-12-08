@@ -24,6 +24,52 @@ from .gap_analysis import detect_gaps_deterministic
 from . import money
 
 
+_INCLUDED_CHARGE = r"included(?: in (?:the )?(?:base|quoted) price)?"
+_NO_CHARGE = {
+    "Fuel_Surcharge": re.compile(rf"(?:none|no fuel surcharge|(?:fuel surcharge )?{_INCLUDED_CHARGE})\.?", re.I),
+    "Additional_Charges": re.compile(
+        rf"(?:none|no (?:additional (?:fees|charges)|surcharges|extra fees)|"
+        rf"(?:(?:all )?(?:additional )?(?:fees|charges) )?{_INCLUDED_CHARGE})\.?", re.I),
+}
+
+
+def _master_confirmed_total(quote: dict) -> Decimal | None:
+    """Only sum fee text that explicitly establishes coverage, currency, and basis."""
+    total = quote["_price"]
+    if total is None or quote["field_status"]["Quoted_Price"]["status"] not in {"high_confidence", "demo"}:
+        return None
+    currency = re.escape(quote["Currency"])
+    basis_name = re.sub(r"^per\s+", "", quote["Pricing_Basis"], flags=re.I).strip()
+    if not currency or not basis_name:
+        return None
+    basis = re.escape(basis_name)
+    amount = r"(\d+(?:,\d{3})*(?:\.\d+)?)"
+    charge = re.compile(
+        rf"(?:[^:;]+:\s*)?(?:{currency}\s+{amount}|{amount}\s+{currency})"
+        rf"\s*(?:/|per\s+)\s*{basis}", re.I,
+    )
+    for field in ("Fuel_Surcharge", "Additional_Charges"):
+        status = quote["field_status"][field]["status"]
+        value = quote[field]
+        if status == "not_applicable" or (status in {"high_confidence", "demo"} and _NO_CHARGE[field].fullmatch(value)):
+            continue
+        # An open-ended list of fees is insufficient to confirm a total. The source must
+        # say that only the listed fees apply, with an amount and basis for each.
+        if status not in {"high_confidence", "demo"}:
+            return None
+        if field == "Additional_Charges":
+            prefix = re.match(r"^only(?: the following)?(?: additional)? (?:fees|charges)\s*:\s*", value, re.I)
+            if not prefix:
+                return None
+            value = value[prefix.end():]
+        for entry in re.split(r"[;\n]+", value):
+            match = charge.fullmatch(entry.strip())
+            if not match:
+                return None
+            total += Decimal((match[1] or match[2]).replace(",", ""))
+    return total
+
+
 def compare_supplier_master_quotes(settings: Settings) -> dict:
     """Compare quote rows from the single supplier master only on identical terms."""
     supplier_master_file = settings.project_supplier_master_csv_path
@@ -79,7 +125,8 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             has_evidence = bool(field_evidence)
             evidence_rows = field_evidence if isinstance(field_evidence, list) else []
             explicitly_not_applicable = any(
-                isinstance(item, dict) and item.get("status") == "not_applicable" for item in evidence_rows)
+                isinstance(item, dict) and item.get("status") == "not_applicable" and item.get("snippet")
+                for item in evidence_rows)
             if not value:
                 if explicitly_not_applicable:
                     status = "not_applicable"
@@ -134,10 +181,15 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
         )
         price = None
         try:
-            price = Decimal(re.sub(r"[^0-9.\-]", "", quote["Quoted_Price"]))
+            candidate = quote["Quoted_Price"]
+            if re.fullmatch(r"\d+(?:,\d{3})*(?:\.\d+)?", candidate):
+                price = Decimal(candidate.replace(",", ""))
         except Exception:  # noqa: BLE001 — malformed CSV values are shown but not ranked
             pass
         quote["_price"] = price
+        confirmed_total = _master_confirmed_total(quote)
+        quote["confirmed_total"] = str(confirmed_total) if confirmed_total is not None else None
+        quote["total_cost_status"] = "confirmed" if confirmed_total is not None else "unknown"
         transit = None
         transit_candidates = ("Transit_Time_Min_Days", "Delivery_Time", "Transit_Time_Max_Days")
         for candidate_name in transit_candidates:
@@ -170,7 +222,7 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             for field in ("Equipment_Type", "Container_Type"))
         if key_is_grounded and optional_details_grounded and equipment and equipment_is_grounded \
                 and quote["availability_status"] == "active":
-            by_comparison_key.setdefault(tuple(key_values), []).append(quote)
+            by_comparison_key.setdefault(("demo" if is_demo else "supplier", *key_values), []).append(quote)
 
     groups = []
     for index, (key, group_quotes) in enumerate(by_comparison_key.items(), start=1):
@@ -179,6 +231,8 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
         comparable_prices = [quote for quote in group_quotes if quote["_price"] is not None and
                              quote["field_status"]["Quoted_Price"]["status"] in demo_statuses]
         lowest = min(comparable_prices, key=lambda quote: quote["_price"]) if comparable_prices else None
+        complete = [quote for quote in group_quotes if quote["confirmed_total"] is not None]
+        lowest_total = min(complete, key=lambda quote: Decimal(quote["confirmed_total"])) if complete else None
         with_transit = [quote for quote in group_quotes if quote["_transit"] is not None and any(
             quote["field_status"][field]["status"] in demo_statuses
             for field in ("Transit_Time_Min_Days", "Delivery_Time", "Transit_Time_Max_Days"))]
@@ -194,11 +248,15 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             elif any(pattern in term for pattern in ("prepayment", "prepaid", "cash in advance", "advance payment")):
                 payment_scores.append((0, quote))
         payment_flexible = max(payment_scores, key=lambda item: item[0])[1] if payment_scores else None
-        documented_charge_counts = [
-            (quote, len([part for part in re.split(r"[;|\n]+", quote["Additional_Charges"]) if part.strip()]))
+        documented_charge_counts = {
+            quote["Quotation_ID"]: (
+                0 if _NO_CHARGE["Additional_Charges"].fullmatch(quote["Additional_Charges"])
+                else len([part for part in re.split(r"[;|\n]+", quote["Additional_Charges"]) if part.strip()])
+            )
             for quote in group_quotes if quote["field_status"]["Additional_Charges"]["status"] in {"high_confidence", "demo"}
-        ]
-        fewest_count = min((count for _, count in documented_charge_counts), default=None) \
+            and quote["total_cost_status"] == "confirmed"
+        }
+        fewest_count = min(documented_charge_counts.values(), default=None) \
             if len(documented_charge_counts) == len(group_quotes) else None
         group_id = f"master-compare-{index}"
         for quote in group_quotes:
@@ -214,13 +272,15 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             "pricing_basis": group_quotes[0]["Pricing_Basis"],
             "quotation_ids": [quote["Quotation_ID"] for quote in group_quotes],
             "lowest_price_quote_id": lowest["Quotation_ID"] if lowest else None,
+            "lowest_confirmed_total_quote_id": lowest_total["Quotation_ID"] if lowest_total else None,
+            "quotes_with_unknown_total": len(group_quotes) - len(complete),
             "fastest_quote_id": fastest["Quotation_ID"] if fastest else None,
             "most_flexible_payment_quote_id": payment_flexible["Quotation_ID"] if payment_flexible else None,
-            "fewest_additional_charge_quote_ids": [quote["Quotation_ID"] for quote, count in documented_charge_counts
+            "fewest_additional_charge_quote_ids": [qid for qid, count in documented_charge_counts.items()
                                                     if fewest_count is not None and count == fewest_count],
             "fewest_additional_charge_count": fewest_count,
-            "additional_charge_counts": {quote["Quotation_ID"]: len([part for part in re.split(r"[;|\n]+", quote["Additional_Charges"]) if part.strip()])
-                                          for quote in group_quotes},
+            "additional_charge_counts": {quote["Quotation_ID"]: documented_charge_counts.get(quote["Quotation_ID"])
+                for quote in group_quotes},
             "quotes": [{key: value for key, value in quote.items() if not key.startswith("_")}
                        for quote in group_quotes],
         })

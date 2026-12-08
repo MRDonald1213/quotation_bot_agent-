@@ -17,7 +17,7 @@ from ..db.models import DestinationProposalRow, SupplierDatabaseRow, IntakeItemR
 from ..domain.exceptions import NotFoundError, ValidationFailureError
 
 logger = logging.getLogger("freight_agent.destination_proposals")
-DESTINATION_EXTRACTION_VERSION = "2026-11-09.3"
+DESTINATION_EXTRACTION_VERSION = "2026-12-08.2"
 
 
 def _explicit_not_applicable(value: str) -> bool:
@@ -28,12 +28,10 @@ def _explicit_not_applicable(value: str) -> bool:
 def validated(field: dict, value: str) -> str | None:
     from .supplier_workflow import _validate_field
     value = value.strip()
-    normalized_value = _validate_field(field, value)
-    if normalized_value is None:
-        return None
-    value = normalized_value
     kind = field.get("type", "text")
     if kind in {"number", "currency"}:
+        if not re.fullmatch(r"[€£$¥]?\s*\d+(?:,\d{3})*(?:\.\d+)?", value):
+            return None
         candidate = re.sub(r"^[€£$¥]\s*", "", value).replace(",", "")
         try:
             amount = Decimal(candidate)
@@ -52,15 +50,18 @@ def validated(field: dict, value: str) -> str | None:
             return None
     if kind == "boolean":
         return {"yes": "yes", "true": "yes", "y": "yes", "no": "no", "false": "no", "n": "no"}.get(value.lower())
+    if field["name"] in {"Additional_Charges", "Fuel_Surcharge"} and value.casefold() == "none":
+        return value
     if "email" in field["name"].lower() and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
         return None
-    return value
+    return _validate_field(field, value)
 
 
 def extract(settings: Settings, schema: list[dict], source: str) -> dict:
-    from .supplier_workflow import _normalize_aliases, _validate_field
+    from .supplier_workflow import _normalize_aliases
     values, evidence, confidence, explanations, not_applicable = {}, {}, {}, {}, set()
     issues = []
+    model_notes = []
     performance_fields = {"otd_rating_pct", "billing_accuracy_pct", "performance_rating",
                           "supplier_performance", "internal_risk_level"}
     normalize_label = lambda value: re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).strip()
@@ -116,14 +117,18 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                 evidence[name] = snippet
                 confidence[name] = 0.99
                 explanations[name] = "Matched a value on an explicitly labeled source line."
-    remaining = [field for field in schema if field["name"] not in values]
+    remaining = [field for field in schema if field["name"] not in values and field["name"] not in not_applicable]
     remaining = [field for field in remaining
                  if field.get("scope") not in {"supplier_master", "system"}
                  and field["name"].casefold() not in performance_fields]
     if remaining:
         output = run_extraction(settings, remaining, source)
-        issues.extend(output.issues)
         allowed = {field["name"]: field for field in remaining}
+        for note in output.issues:
+            model_notes.append(note)
+            if re.search(r"\b(?:conflict(?:ing)?|contradict\w*)\b", note, re.I):
+                issues.extend("Conflicting source values: " + name for name in allowed
+                              if re.search(rf"\b{re.escape(name)}\b", note, re.I))
         seen = set()
         for item in output.fields:
             if item.field not in allowed or item.field in seen:
@@ -137,7 +142,8 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                     evidence[item.field] = snippet
                     explanations[item.field] = item.explanation or "This field does not apply to the quoted service."
                     continue
-                issues.append("Unsupported not-applicable result: " + item.field)
+                (issues if allowed[item.field].get("required") else model_notes).append(
+                    "Unsupported not-applicable result: " + item.field)
                 continue
             if item.value is None:
                 continue
@@ -145,7 +151,8 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
             compact = lambda value: re.sub(r"[\s,]", "", value).casefold()
             valid = validated(allowed[item.field], item.value)
             if not snippet or snippet not in source or compact(item.value) not in compact(snippet) or valid is None:
-                issues.append("Ungrounded or invalid value: " + item.field)
+                (issues if allowed[item.field].get("required") else model_notes).append(
+                    "Ungrounded or invalid value: " + item.field)
                 explanations[item.field] = item.explanation or "The candidate could not be supported by an exact source excerpt."
                 continue
             values[item.field] = valid
@@ -196,7 +203,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
     return {"values": {field["name"]: values.get(field["name"]) for field in schema},
             "evidence": evidence, "confidence": confidence, "explanations": explanations,
             "field_status": statuses, "not_applicable": sorted(not_applicable),
-            "missing": missing, "uncertain": uncertain, "issues": issues,
+            "missing": missing, "uncertain": uncertain, "issues": issues, "model_notes": model_notes,
             "questions": ["Please provide " + field.get("label", field["name"]) + "." for field in schema if field["name"] in missing]}
 
 
@@ -264,7 +271,7 @@ def reanalyze(settings: Settings, proposal_id: str, progress=None) -> dict:
 
 
 def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_text: str,
-                  source_name: str = "Supplier reply") -> dict:
+                  source_name: str = "Supplier reply", *, manual_link: bool = False) -> dict:
     """Apply a supplier answer to its original proposal and retain reply evidence."""
     from ..db.models import GmailMessageRow
 
@@ -274,6 +281,8 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
         if row is None or message is None:
             raise NotFoundError("Original quotation or supplier reply not found")
         original = json.loads(row.result_json or "{}")
+        if any(event.get("gmail_message_id") == message_id for event in original.get("reply_history", [])):
+            return {"updated_fields": [], "status": row.status, "drafts": []}
         schema = json.loads(row.schema_json or "[]")
         awaiting = set(original.get("missing", [])) | set(original.get("uncertain", []))
         targets = [field for field in schema if field.get("name") in awaiting and
@@ -281,7 +290,16 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
         intake_id = row.intake_id
         current_status = row.status
     if not targets or not reply_text.strip():
-        outcome = {"updated_fields": [], "status": current_status, "drafts": []}
+        status = "reply_needs_review" if targets else "reply_merged"
+        with get_session(settings) as session:
+            message = session.get(GmailMessageRow, message_id)
+            message.processing_status = status
+            session.add(AuditEventRow(id=str(uuid4()), entity_type="destination_proposal", entity_id=proposal_id,
+                action="supplier_reply_linked", details_json=json.dumps({"gmail_message_id": message_id,
+                    "status": status, "proposal_status": current_status,
+                    "association": "manual" if manual_link else "automatic"}), created_at=utcnow_iso()))
+            session.commit()
+        outcome = {"updated_fields": [], "status": status, "drafts": []}
     else:
         reply_result = extract(settings, targets, reply_text)
         now = utcnow_iso()
@@ -291,7 +309,15 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             row = session.get(DestinationProposalRow, proposal_id)
             if row is None:
                 raise NotFoundError("Original quotation proposal not found")
+            if row.status not in {"needs_information", "ready_for_approval", "approved"}:
+                raise ValidationFailureError("The quotation changed while the reply was being analyzed")
             current = json.loads(row.result_json or "{}")
+            if any(event.get("gmail_message_id") == message_id for event in current.get("reply_history", [])):
+                return {"updated_fields": [], "status": row.status, "drafts": []}
+            if message.processing_status in {"ready_for_approval", "needs_information", "imported", "approved"}:
+                return {"updated_fields": [], "status": message.processing_status, "drafts": []}
+            if current != original:
+                raise ValidationFailureError("The quotation changed while the reply was being analyzed. Retry the reply.")
             values = current.setdefault("values", {})
             evidence = current.setdefault("evidence", {})
             confidence = current.setdefault("confidence", {})
@@ -308,6 +334,8 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
                 score = 0.50 if score is None else float(score)
                 previous = values.get(name)
                 values[name] = value
+                if name in current.get("not_applicable", []):
+                    current["not_applicable"].remove(name)
                 evidence[name] = snippet
                 confidence[name] = score
                 explanations[name] = reply_result.get("explanations", {}).get(name) or \
@@ -335,7 +363,8 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
                     "source_type": "supplier_reply", "gmail_message_id": message.id,
                     "status": "not_applicable", "previous_value": previous})
                 updated_fields.append(name)
-            resolved = set(updated_fields)
+            resolved = {name for name in updated_fields if statuses.get(name) in
+                        {"high_confidence", "not_applicable"}}
             current["uncertain"] = sorted(name for name, score in confidence.items()
                                           if score is None or score < 0.70)
             required = {field["name"] for field in schema if field.get("required") and
@@ -363,7 +392,8 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             current.setdefault("reply_history", []).append({"gmail_message_id": message.id,
                 "gmail_thread_id": message.gmail_thread_id, "source_name": source_name,
                 "received_at": message.sent_at or now, "text": reply_text,
-                "updated_fields": updated_fields, "extraction_issues": reply_result.get("issues", [])})
+                "updated_fields": updated_fields, "extraction_issues": reply_result.get("issues", []),
+                "model_notes": reply_result.get("model_notes", [])})
             current["questions"] = ["Please provide " + field.get("label", field["name"]) + "."
                                     for field in schema if field["name"] in current["missing"]]
             current["values"]["Extraction_Confidence_JSON"] = json.dumps(confidence, ensure_ascii=False)
@@ -373,12 +403,14 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             row.result_json = json.dumps(current, ensure_ascii=False)
             row.status = status
             row.updated_at = now
+            message.processing_status = status
             intake = session.get(IntakeItemRow, intake_id)
             if intake:
                 intake.processing_status = "processed" if status == "ready_for_approval" else "needs_review"
             session.add(AuditEventRow(id=str(uuid4()), entity_type="destination_proposal", entity_id=row.id,
                 action="supplier_reply_processed", details_json=json.dumps({"gmail_message_id": message.id,
-                    "updated_fields": updated_fields, "status": status}), created_at=now))
+                    "updated_fields": updated_fields, "status": status,
+                    "association": "manual" if manual_link else "automatic"}), created_at=now))
             session.commit()
             outcome = {"updated_fields": updated_fields, "status": status}
         try:
@@ -497,9 +529,8 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                         result["missing"] = [name for name in result["missing"] if name != "Supplier_Name"]
                 elif result["values"].get("Supplier_Name") and not result["values"].get("Supplier_ID"):
                     result["values"]["Supplier_ID"] = "SUP-" + uuid4().hex[:8].upper()
-            result["values"].setdefault("Quotation_ID", "QID-" + uuid4().hex[:12].upper())
-            if previous_values.get("Quotation_ID"):
-                result["values"]["Quotation_ID"] = previous_values["Quotation_ID"]
+            result["values"]["Quotation_ID"] = (previous_values.get("Quotation_ID")
+                                                or "QID-" + uuid4().hex[:12].upper())
             with get_session(settings) as context:
                 intake_row = context.get(IntakeItemRow, intake_id)
             result["evidence_history"] = {key: [{"filename": intake_row.original_filename if intake_row else "source",

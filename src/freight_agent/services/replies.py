@@ -51,7 +51,7 @@ def _parse_reply(settings: Settings, path: Path) -> ParseResult:
 
 
 def _contains_reference(reference: str, text: str) -> bool:
-    return bool(reference and re.search(r"(?<![\w-])" + re.escape(reference) + r"(?![\w-])", text, re.I))
+    return bool(reference and re.search(r"(?<![\w/-])" + re.escape(reference) + r"(?![\w/-])", text, re.I))
 
 
 def _associate(repos, shipment, parsed: ParseResult, carrier_id: str | None,
@@ -74,7 +74,7 @@ def _associate(repos, shipment, parsed: ParseResult, carrier_id: str | None,
         if quote.shipment_id != shipment.id or quote.id not in {q.id for q in candidates}:
             raise ValidationFailureError("quotation, carrier and shipment do not match")
         return quote, AssociationMethod.manual
-    text = (parsed.subject or "") + "\n" + parsed.text
+    text = (parsed.subject or "") + "\n" + _new_reply_text(parsed.text)
     header_id = parsed.metadata.get("quotation_id")
     matches = [q for q in quotes if (
         header_id == str(q.id) or _contains_reference(str(q.id), text)

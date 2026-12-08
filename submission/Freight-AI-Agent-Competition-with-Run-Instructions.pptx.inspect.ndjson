@@ -1,0 +1,68 @@
+{"kind":"deck","id":"pr/d707n1","name":"Deck"}
+{"kind":"layout","id":"ly/y5wrmpcf","editable":false,"name":"Master","type":"master"}
+{"kind":"layout","id":"ly/4vix03e5","editable":false,"name":"Title Slide","type":"title","placeholders":[{"name":"title","type":"title"},{"name":"subtitle","type":"subtitle"}]}
+{"kind":"layout","id":"ly/69cbutwr","editable":false,"name":"Section Header","type":"sectionHeader","placeholders":[{"name":"title","type":"title"}]}
+{"kind":"layout","id":"ly/qdkvm5kj","editable":false,"name":"Title and Body","type":"tx","placeholders":[{"name":"title","type":"title"},{"name":"body","type":"body"}]}
+{"kind":"layout","id":"ly/4b6dojq1","editable":false,"name":"Title and Two Column","type":"twoColTx","placeholders":[{"name":"title","type":"title"},{"name":"Left column","type":"body"},{"name":"Right column","type":"body"}]}
+{"kind":"layout","id":"ly/psvat0nq","editable":false,"name":"Title and One Column","type":"tx","placeholders":[{"name":"title","type":"title"},{"name":"body","type":"body"}]}
+{"kind":"layout","id":"ly/fq9gv2dw","editable":false,"name":"Blank","type":"blank"}
+{"kind":"slide","id":"sl/wcl32r","slideIndex":0,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 1","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/2hcfyhsn","slideIndex":0,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 1"}
+{"kind":"notes","id":"nt/wcl32r","slideIndex":0,"text":""}
+{"kind":"slide","id":"sl/murvzn","slideIndex":1,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 2","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/p0juhov6","slideIndex":1,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 2"}
+{"kind":"notes","id":"nt/murvzn","slideIndex":1,"text":""}
+{"kind":"slide","id":"sl/qpp5uf","slideIndex":2,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 3","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/o72lo3i9","slideIndex":2,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 3"}
+{"kind":"notes","id":"nt/qpp5uf","slideIndex":2,"text":""}
+{"kind":"slide","id":"sl/d3vxfu","slideIndex":3,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 4","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/5s329472","slideIndex":3,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 4"}
+{"kind":"notes","id":"nt/d3vxfu","slideIndex":3,"text":""}
+{"kind":"slide","id":"sl/tt3tmd","slideIndex":4,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 5","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/do3aho3u","slideIndex":4,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 5"}
+{"kind":"notes","id":"nt/tt3tmd","slideIndex":4,"text":""}
+{"kind":"slide","id":"sl/eg3w6i","slideIndex":5,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 6","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/i5sredsf","slideIndex":5,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 6"}
+{"kind":"notes","id":"nt/eg3w6i","slideIndex":5,"text":""}
+{"kind":"slide","id":"sl/o5dtwa","slideIndex":6,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 7","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/vi5wbyxg","slideIndex":6,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 7"}
+{"kind":"notes","id":"nt/o5dtwa","slideIndex":6,"text":""}
+{"kind":"slide","id":"sl/8gqro8","slideIndex":7,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 8","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/wvmx4ret","slideIndex":7,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 8"}
+{"kind":"notes","id":"nt/8gqro8","slideIndex":7,"text":""}
+{"kind":"slide","id":"sl/q7c6aw","slideIndex":8,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 9","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/c7u1k7ex","slideIndex":8,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 9"}
+{"kind":"notes","id":"nt/q7c6aw","slideIndex":8,"text":""}
+{"kind":"slide","id":"sl/x8911g","slideIndex":9,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 10","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/h4f6x4jy","slideIndex":9,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 10"}
+{"kind":"notes","id":"nt/x8911g","slideIndex":9,"text":""}
+{"kind":"slide","id":"sl/b3jhkd","slideIndex":10,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 11","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/lo7ahwf2","slideIndex":10,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 11"}
+{"kind":"notes","id":"nt/b3jhkd","slideIndex":10,"text":""}
+{"kind":"slide","id":"sl/bt05tx","slideIndex":11,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 12","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/4vihk3a1","slideIndex":11,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 12"}
+{"kind":"notes","id":"nt/bt05tx","slideIndex":11,"text":""}
+{"kind":"slide","id":"sl/xoqc2k","slideIndex":12,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 13","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/lcfe9obq","slideIndex":12,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 13"}
+{"kind":"notes","id":"nt/xoqc2k","slideIndex":12,"text":""}
+{"kind":"slide","id":"sl/dgqabh","slideIndex":13,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 14","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/43m90nqt","slideIndex":13,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 14"}
+{"kind":"notes","id":"nt/dgqabh","slideIndex":13,"text":""}
+{"kind":"slide","id":"sl/qxw665","slideIndex":14,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 15","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/8jup0fyp","slideIndex":14,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 15"}
+{"kind":"notes","id":"nt/qxw665","slideIndex":14,"text":""}
+{"kind":"slide","id":"sl/x0xvwb","slideIndex":15,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 16","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/i1cjehgr","slideIndex":15,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 16"}
+{"kind":"notes","id":"nt/x0xvwb","slideIndex":15,"text":""}
+{"kind":"slide","id":"sl/31shzw","slideIndex":16,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 17","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/rm907qxo","slideIndex":16,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 17"}
+{"kind":"notes","id":"nt/31shzw","slideIndex":16,"text":""}
+{"kind":"slide","id":"sl/ojq0zt","slideIndex":17,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 18","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/dcrypob6","slideIndex":17,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 18"}
+{"kind":"notes","id":"nt/ojq0zt","slideIndex":17,"text":""}
+{"kind":"slide","id":"sl/8gb4ek","slideIndex":18,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 19","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/q5k7ux4f","slideIndex":18,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 19"}
+{"kind":"notes","id":"nt/8gb4ek","slideIndex":18,"text":""}
+{"kind":"slide","id":"sl/d8yfb2","slideIndex":19,"layout":{"id":"ly/fq9gv2dw","name":"Blank"},"title":"Slide 20","textShapes":0,"backgroundColor":"rgba(255,255,255,1)"}
+{"kind":"image","id":"im/2hcruds3","slideIndex":19,"position":{"left":0,"top":0,"width":1280,"height":720},"fit":"contain","name":"","alt":"Presentation slide 20"}
+{"kind":"notes","id":"nt/d8yfb2","slideIndex":19,"text":""}

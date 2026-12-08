@@ -1041,10 +1041,12 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.gmail_sync import process_inbound_reply
 
         quotation_id = body.get("quotation_id")
+        proposal_id = body.get("proposal_id")
 
         def work(job) -> dict[str, Any]:
             job.progress = "reading the supplier answer and updating the quotation…"
-            return {"status": process_inbound_reply(settings, message_row_id, quotation_id)}
+            return {"status": process_inbound_reply(settings, message_row_id, quotation_id,
+                                                     proposal_id=proposal_id)}
 
         return {"ok": True, "job": runner().submit("gmail-reply-analysis", message_row_id, work,
                                                    max_seconds=_processing_budget_seconds(settings) * 3).as_dict()}

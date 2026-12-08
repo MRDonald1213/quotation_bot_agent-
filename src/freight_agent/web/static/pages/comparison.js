@@ -52,6 +52,7 @@ window.ComparisonPage=async function(){
     if(quote.availability_status==='expired')return 'Expired';
     if(quote.availability_status==='unknown')return 'Validity not stated';
     const needsReview=Object.values(quote.field_status||{}).some(state=>['missing','uncertain','unverified'].includes(state?.status));
+    if(quote.total_cost_status==='unknown')return 'Total cost unconfirmed';
     if(needsReview)return 'Needs review';
     return quote.comparison_group?'Comparable':'Not grouped';
   };
@@ -90,7 +91,7 @@ window.ComparisonPage=async function(){
     return `<tr class="comparison-master-row">
       <td data-label="Supplier"><strong class="comparison-supplier-name">${e(quote.Supplier_Name||'Supplier not identified')}</strong><small>${e(quote.Quotation_Reference||quote.Quotation_ID||'Reference not available')}</small></td>
       <td data-label="Route and service"><span class="comparison-route-value" title="${e(route)}">${e(route)}</span><small class="comparison-service-value" title="${e(modeAndCargo)}">${e(modeAndCargo)}</small></td>
-      <td data-label="Quoted price">${priceLabel(quote)}</td>
+      <td data-label="Quoted rate">${priceLabel(quote)}</td>
       <td data-label="Pricing basis">${plainValue(quote,'Pricing_Basis')}</td>
       <td data-label="Transit">${transitValue(quote)}</td>
       <td data-label="Validity">${quote.Quotation_Valid_Until?`Until ${e(formatDate(quote.Quotation_Valid_Until))}`:'Not stated'}</td>
@@ -98,7 +99,7 @@ window.ComparisonPage=async function(){
       <td data-label="Actions"><button class="btn btn-sm btn-ghost comparison-expand-button" data-reviewer-allowed type="button" aria-expanded="false" aria-controls="${e(detailId)}" data-comparison-detail="${e(detailId)}">Details</button></td>
     </tr><tr class="comparison-expanded-row" id="${e(detailId)}" hidden><td colspan="8">${quoteDetails(quote)}</td></tr>`;
   };
-  const masterTable=quotes=>`<div class="overflow-x-auto rounded-box border border-base-300 comparison-table-wrap"><table class="table table-zebra table-sm comparison-master-table"><thead><tr><th>Supplier</th><th>Route and service</th><th>Quoted price</th><th>Pricing basis</th><th>Transit</th><th>Validity</th><th>Overall status</th><th>Actions</th></tr></thead><tbody>${quotes.map(masterQuoteRow).join('')}</tbody></table></div>`;
+  const masterTable=quotes=>`<div class="overflow-x-auto rounded-box border border-base-300 comparison-table-wrap"><table class="table table-zebra table-sm comparison-master-table"><thead><tr><th>Supplier</th><th>Route and service</th><th>Quoted rate</th><th>Pricing basis</th><th>Transit</th><th>Validity</th><th>Overall status</th><th>Actions</th></tr></thead><tbody>${quotes.map(masterQuoteRow).join('')}</tbody></table></div>`;
   const highlight=(title,quote,value,detail)=>`<article class="comparison-highlight"><span>${e(title)}</span><strong>${quote?e(quote.Supplier_Name):'Not available'}</strong><p>${quote?e(value):'No confirmed value to show'}${quote&&detail?` · ${e(detail)}`:''}</p></article>`;
   const renderedGroupIds=new Set();
   const renderGroup=(group,index,synthetic)=>{
@@ -110,10 +111,12 @@ window.ComparisonPage=async function(){
     quotes.forEach(quote=>renderedGroupIds.add(quote.Quotation_ID));
     const ids=new Set(quotes.map(quote=>quote.Quotation_ID));
     const allowedQuote=id=>ids.has(id)?byMasterId.get(id):null;
-    const lowest=allowedQuote(group.lowest_price_quote_id),fastest=allowedQuote(group.fastest_quote_id),flexible=allowedQuote(group.most_flexible_payment_quote_id);
-    const fewest=(group.fewest_additional_charge_quote_ids||[]).map(allowedQuote).filter(Boolean);
-    const fewestQuote=fewest[0]||null;
-    const highlights=`<section class="comparison-highlights" aria-label="Comparison highlights">${highlight('Lowest current price',lowest,lowest?`${lowest.Currency||''} ${formatAmount(lowest.Quoted_Price)}`:'',group.pricing_basis)}${highlight('Fastest transit',fastest,fastest?transitValue(fastest):'','documented transit')}${highlight('Payment terms',flexible,flexible?.Payment_Terms||'','')}${highlight('Documented additional charges',fewestQuote,fewestQuote?`${group.fewest_additional_charge_count} charge(s)`:'',fewest.length>1?`${fewest.length} tied suppliers`:'' )}</section>`;
+    const lowest=allowedQuote(group.lowest_price_quote_id),lowestTotal=allowedQuote(group.lowest_confirmed_total_quote_id),fastest=allowedQuote(group.fastest_quote_id),flexible=allowedQuote(group.most_flexible_payment_quote_id);
+    const rateAmount=lowest?`${lowest.Currency} ${formatAmount(lowest.Quoted_Price)}`:'';
+    const totalAmount=lowestTotal?`${lowestTotal.Currency} ${formatAmount(lowestTotal.confirmed_total)}`:'';
+    const rateNote=lowest?.total_cost_status==='unknown'?'Total cost unconfirmed':group.pricing_basis;
+    const totalNote=group.quotes_with_unknown_total?'Excludes offers with unconfirmed costs':group.pricing_basis;
+    const highlights=`<section class="comparison-highlights" aria-label="Comparison highlights">${highlight('Lowest quoted rate',lowest,rateAmount,rateNote)}${highlight('Lowest confirmed total',lowestTotal,totalAmount,totalNote)}${highlight('Fastest transit',fastest,fastest?transitValue(fastest):'','documented transit')}${highlight('Payment terms',flexible,flexible?.Payment_Terms||'','')}</section>`;
     const kind=synthetic?'fictional demo offers':'supplier quotations';
     return `<details class="collapse collapse-arrow bg-base-100 border border-base-300 comparison-group" ${index===0?'open':''}><summary class="collapse-title"><span class="comparison-group-heading"><strong>${e(group.route)}</strong><span>${e(group.transport_mode)}</span></span><small>${e(group.cargo_type)} · ${e(group.fuel_type)} · ${e(group.equipment||'Equipment not stated')} · ${e(group.currency)} / ${e(group.pricing_basis)} · ${quotes.length} ${kind}</small></summary><div class="collapse-content"><p class="comparison-reading-guide">Offers are grouped only when the existing comparison rules find matching terms. Unknown costs remain unknown.</p>${highlights}${masterTable(quotes)}</div></details>`;
   };

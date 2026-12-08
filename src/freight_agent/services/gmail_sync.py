@@ -414,8 +414,12 @@ def analyze_inbound_quotation(settings: Settings, message_row_id: str, intake_id
         action = outcome["action"]
         if "proposals" in outcome:
             proposals = outcome["proposals"]
-            status = ("ready_for_approval" if any(p["status"] == "ready_for_approval" for p in proposals)
-                      else "needs_information" if proposals else "no_destination_match")
+            if proposals:
+                status = proposals[0]["status"]
+                if status == "failed":
+                    status = "extraction_failed"
+            else:
+                status = action["status"]
         elif action.get("id") is None:
             with get_session(settings) as session:
                 from ..db.models import IntakeItemRow
@@ -472,85 +476,40 @@ def _reply_file(settings: Settings, digest: str, text: str) -> Path:
     return path
 
 
-def _replied_quotation(session, message: GmailMessageRow) -> tuple[str, str, str] | None:
-    """The (shipment, quotation, original document) this reply answers, or None when unclear.
-
-    The Gmail thread comes first, then the address the quotation arrived from. A reply is only
-    merged into one quotation; when several could match and none is named, a person links it.
-    """
-    from ..db.models import IntakeItemRow, QuotationRow
-
-    def quotations(intake_ids: list[str]) -> dict[str, tuple[str, str, str]]:
-        found: dict[str, tuple[str, str, str]] = {}
-        for intake in session.query(IntakeItemRow).filter(IntakeItemRow.id.in_(intake_ids)).all():
-            quote = session.query(QuotationRow).filter(QuotationRow.intake_item_id == intake.id).first()
-            if quote is not None:
-                found[quote.id] = (str(quote.shipment_id), str(quote.id), str(intake.id))
-        return found
-
-    if message.gmail_thread_id:
-        thread_ids = [row.id for row in session.query(GmailMessageRow).filter(
-            GmailMessageRow.gmail_thread_id == message.gmail_thread_id,
-            GmailMessageRow.id != message.id).all()]
-        intake_ids = [row.id for row in session.query(IntakeItemRow).filter(
-            IntakeItemRow.gmail_message_id.in_(thread_ids)).all()] if thread_ids else []
-        candidates = quotations(intake_ids)
-        if len(candidates) == 1:
-            return next(iter(candidates.values()))
-    else:
-        candidates = {}
-
-    sender = _sender_address(message.sender)
-    if sender:
-        intake_ids = [row.id for row in session.query(IntakeItemRow).filter(
-            IntakeItemRow.source_type.in_(["gmail_body", "gmail_attachment"]),
-            IntakeItemRow.sender.ilike(f"%{sender}%")).all()]
-        candidates = candidates or quotations(intake_ids)
-        if candidates:
-            text = f"{message.subject or ''}\n{message.body_text or ''}".lower()
-            named = [item for item in candidates.values()
-                     if (quote := session.get(QuotationRow, item[1])) and quote.quote_reference
-                     and quote.quote_reference.lower() in text]
-            if len(named) == 1:
-                return named[0]
-    return None  # Sender alone is a suggestion, not proof of association.
-
-
-def _quotation_link(session, quotation_id: str) -> tuple[str, str, str] | None:
-    """The quotation a person linked to this reply, with the document it was extracted from."""
-    from ..db.models import QuotationRow
-
-    quote = session.get(QuotationRow, quotation_id)
-    if quote is None:
-        raise ValidationFailureError("quotation not found")
-    return (str(quote.shipment_id), str(quote.id), str(quote.intake_item_id))
-
-
 def process_inbound_reply(settings: Settings, message_row_id: str,
-                          quotation_id: str | None = None) -> str:
-    """Merge a supplier's answer into the quotation it answers, then analyze and draft again.
+                          quotation_id: str | None = None, *, proposal_id: str | None = None) -> str:
+    """Resolve the reply first and merge it into the selected current quotation."""
+    from .reply_matching import match_reply, reply_targets
+    from ..db.models import GmailAttachmentRow
 
-    This is the loop the product asks for: answers update the quote, gaps are recomputed, and a
-    further draft appears only while material points stay open. `quotation_id` is only for the
-    rare reply that names no quotation, thread, or sender we can match.
-    """
-    # Destination proposals have their own schema-directed reply path. A known
-    # thread supplies the original context without asking an operator to link it.
-    from ..db.models import DestinationProposalRow, IntakeItemRow, GmailAttachmentRow
+    if quotation_id and proposal_id:
+        raise ValidationFailureError("Choose a single quotation for this reply")
+    manual_link = bool(quotation_id or proposal_id)
     with get_session(settings) as session:
         message = session.get(GmailMessageRow, message_row_id)
-        prior = []
-        if message and message.gmail_thread_id:
-            prior = session.query(IntakeItemRow).join(GmailMessageRow, IntakeItemRow.gmail_message_id == GmailMessageRow.id).join(
-                DestinationProposalRow, DestinationProposalRow.intake_id == IntakeItemRow.id).filter(
-                GmailMessageRow.gmail_thread_id == message.gmail_thread_id,
-                GmailMessageRow.id != message_row_id).order_by(IntakeItemRow.created_at.desc()).all()
-        proposal_id = None
-        if prior:
-            original = prior[0]
-            proposal = session.query(DestinationProposalRow).filter_by(intake_id=original.id).order_by(
-                DestinationProposalRow.created_at.desc()).first()
-            proposal_id = proposal.id if proposal else None
+        if message is None:
+            raise ValidationFailureError("Gmail message not found")
+        if message.classification != "SUPPLIER_QUOTATION_REPLY":
+            if quotation_id or proposal_id:
+                raise ValidationFailureError("Only supplier replies can be linked to a quotation")
+            return str(message.processing_status)
+        if message.processing_status in {"ready_for_approval", "needs_information",
+                                          "reply_merged", "draft_ready", "reply_needs_review"}:
+            return str(message.processing_status)
+        candidates = reply_targets(session, message)
+        if quotation_id or proposal_id:
+            target = next((item for item in candidates if item.linkable and (
+                (quotation_id and item.quotation_id == quotation_id)
+                or (proposal_id and item.proposal_id == proposal_id))), None)
+            if target is None:
+                raise ValidationFailureError("The selected quotation is no longer available in this mailbox")
+        else:
+            target = match_reply(message, candidates)
+        if target is None:
+            message.processing_status = "reply_needs_linking"
+            session.commit()
+            return "reply_needs_linking"
+    proposal_id = target.proposal_id
     if proposal_id:
         from .replies import _new_reply_text
         from ..parsers.base import parse_file
@@ -574,27 +533,16 @@ def process_inbound_reply(settings: Settings, message_row_id: str,
         reply_text = "\n\n".join(part for part in parts if part.strip())
         from .destination_proposals import process_reply
         outcome = process_reply(settings, proposal_id, message_row_id, reply_text,
-                                source_name=", ".join(source_names))
-        status = str(outcome.get("status") or "needs_information")
-        _set_message_status(settings, message_row_id, status)
-        return status
+                                source_name=", ".join(source_names), manual_link=manual_link)
+        return str(outcome.get("status") or "needs_information")
 
     from .replies import import_supplier_reply
     from .supplier_workflow import run_quotation_pipeline
 
     with get_session(settings) as session:
         message = session.get(GmailMessageRow, message_row_id)
-        if message is None:
-            raise ValidationFailureError("Gmail message not found")
-        if message.classification != "SUPPLIER_QUOTATION_REPLY" and quotation_id is None:
-            return str(message.processing_status)
-        link = (_quotation_link(session, quotation_id) if quotation_id
-                else _replied_quotation(session, message))
-        if link is None:
-            message.processing_status = "reply_needs_linking"
-            session.commit()
-            return "reply_needs_linking"
-        shipment_id, target_quote_id, intake_id = link
+        shipment_id, target_quote_id, intake_id = target.shipment_id, target.quotation_id, target.intake_id
+        assert shipment_id and target_quote_id  # legacy quotation target
         from .replies import _new_reply_text
         text = _new_reply_text(message.body_text or "")
         attachment_sources = []
@@ -832,6 +780,7 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
             with get_session(settings) as session:
                 thread_id = full.get("threadId")
                 prior_thread = session.query(GmailMessageRow).filter(GmailMessageRow.gmail_thread_id == thread_id,
+                    GmailMessageRow.account_id == account_id,
                     GmailMessageRow.classification.in_(QUOTATION_CLASSIFICATIONS)).first() if thread_id else None
                 if prior_thread and subject.casefold().startswith("re:"):
                     classification, confidence, reason = "SUPPLIER_QUOTATION_REPLY", 0.95, "Reply in a known quotation thread"
@@ -904,6 +853,13 @@ def gmail_inbox(settings: Settings, limit: int = 100) -> list[dict]:
             QuotationRow.intake_item_id.in_([item.id for item in intake_by_message.values()])).all()} if intake_by_message else {}
         from .quotation_naming import name_for_message
         labels = {row.id: name_for_message(session, row.id) for row in rows}
+        from .reply_matching import reply_targets
+        link_options = {
+            row.id: [{"proposal_id": target.proposal_id, "quotation_id": target.quotation_id,
+                      "supplier": target.supplier, "quote_reference": target.reference, "route": target.route}
+                     for target in reply_targets(session, row) if target.linkable]
+            for row in rows if row.processing_status == "reply_needs_linking"
+        }
     counts: dict[str, int] = {}
     names: dict[str, list[str]] = {}
     for attachment in attachments:
@@ -917,6 +873,7 @@ def gmail_inbox(settings: Settings, limit: int = 100) -> list[dict]:
              "quotation_id": quote_by_intake.get(intake_by_message[row.id].id).id if intake_by_message.get(row.id) and quote_by_intake.get(intake_by_message[row.id].id) else None,
              "attachment_count": counts.get(row.id, 0),
              "attachment_names": names.get(row.id, []),
+             "reply_link_options": link_options.get(row.id, []),
              "diagnostic": intake_by_message.get(row.id).classification_reason if intake_by_message.get(row.id) else None,
              "created_at": row.created_at} for row in rows]
 

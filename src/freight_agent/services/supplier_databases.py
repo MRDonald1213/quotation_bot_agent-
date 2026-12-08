@@ -17,8 +17,6 @@ from ..db.engine import get_session
 from ..db.models import AuditEventRow, SupplierDatabaseRow, utcnow_iso
 from ..domain.exceptions import NotFoundError, ValidationFailureError
 
-SUPPLIER_MASTER_FILE = Path(__file__).resolve().parents[3] / "mock_data" / "Supplier_Master_Database.csv"
-
 SUPPLIER_MASTER_FIELDS = {
     "supplier_id", "category", "primary_lanes_regions",
     "service_contract_type", "compliance_status", "supplier_default_payment_terms",
@@ -44,6 +42,10 @@ def annotate_supplier_master_schema(fields: list[dict]) -> list[dict]:
                 item["extraction_enabled"] = False
         elif key in SUPPLIER_QUOTATION_REQUIRED:
             item.update(scope="quotation", required=True)
+            if key == "quoted_price":
+                item["type"] = "currency"
+        elif key in {"fuel_surcharge", "additional_charges"}:
+            item.update(scope="quotation", type="text")
         elif key == "supplier_name":
             item.update(scope="quotation", required=True)
         elif key in {"quotation_id", "quotation_received_date", "record_data_status", "data_status",
@@ -80,7 +82,8 @@ def _merge_schema_metadata(inferred: list[dict], existing: list[dict]) -> list[d
         merged.append({
             **field,
             "label": str(custom.get("label") or field["label"]),
-            "type": str(custom.get("type") or field["type"]),
+            "type": field["type"] if field["name"] in {"Quoted_Price", "Fuel_Surcharge", "Additional_Charges"}
+                    else str(custom.get("type") or field["type"]),
             "required": required,
             "description": str(custom.get("description") or field.get("description") or ""),
             "aliases": list(custom.get("aliases") or field.get("aliases") or []),
@@ -275,7 +278,7 @@ def connect_supplier_database_path(settings: Settings, supplied_path: str, *, na
                                    routing_aliases: list[str] | None = None,
                                    schema: list[dict] | None = None) -> dict:
     path = resolve_supplier_csv_path(settings, supplied_path)
-    if path != SUPPLIER_MASTER_FILE.resolve():
+    if path != settings.project_supplier_master_csv_path:
         raise ValidationFailureError(
             "Only the canonical Supplier_Master_Database.csv can be connected in this workspace."
         )
@@ -283,7 +286,7 @@ def connect_supplier_database_path(settings: Settings, supplied_path: str, *, na
         raise ValidationFailureError(f"CSV is larger than the configured limit of {settings.max_file_size_mb} MB")
 
     inferred, record_count = infer_schema(path)
-    final_schema = _merge_schema_metadata(inferred, schema or [])
+    final_schema = _merge_schema_metadata(annotate_supplier_master_schema(inferred), schema or [])
 
     with get_session(settings) as session:
         existing = session.scalar(select(SupplierDatabaseRow).where(
@@ -396,10 +399,10 @@ def refresh_canonical_supplier_schema(settings: Settings, database_id: str) -> d
             raise NotFoundError("supplier database not found")
         path = Path(row.csv_path)
         existing_schema = json.loads(row.schema_json)
-    if path.resolve() != SUPPLIER_MASTER_FILE.resolve():
+    if path.resolve() != settings.project_supplier_master_csv_path:
         return row_payload(row)
     inferred, record_count = infer_schema(path)
-    merged = _merge_schema_metadata(inferred, existing_schema)
+    merged = _merge_schema_metadata(annotate_supplier_master_schema(inferred), existing_schema)
     schema_json = json.dumps(merged)
     if schema_json == row.schema_json and record_count == row.record_count:
         return row_payload(row)
@@ -435,7 +438,7 @@ def disconnect_supplier_database(settings: Settings, database_id: str) -> dict:
             row = session.get(SupplierDatabaseRow, database_id)
             if row is None:
                 raise NotFoundError("supplier database not found")
-            if Path(row.csv_path).resolve() == SUPPLIER_MASTER_FILE.resolve():
+            if Path(row.csv_path).resolve() == settings.project_supplier_master_csv_path:
                 raise ValidationFailureError("The canonical supplier master is required and cannot be disconnected.")
             row.status = "disconnected"
             row.updated_at = utcnow_iso()
