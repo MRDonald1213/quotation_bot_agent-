@@ -12,7 +12,7 @@ from googleapiclient.discovery import build
 
 from ..config import Settings
 from ..db.engine import get_session
-from ..db.models import AuditEventRow, SupplierEmailDraftRow, utcnow_iso
+from ..db.models import AuditEventRow, DestinationProposalRow, GmailMessageRow, IntakeItemRow, SupplierEmailDraftRow, utcnow_iso
 from ..domain.exceptions import ConfigurationError, NotFoundError, ValidationFailureError
 from .gmail_sync import _read_credentials
 
@@ -24,14 +24,14 @@ def _address(value: str | None) -> str:
     return (address or "").strip().lower()
 
 
-def _mime_message(draft: SupplierEmailDraftRow) -> str:
+def _mime_message(draft: SupplierEmailDraftRow) -> EmailMessage:
     message = EmailMessage()
     message["To"] = draft.approved_recipient or draft.recipient
     if draft.cc:
         message["Cc"] = draft.cc
     message["Subject"] = draft.approved_subject or draft.subject
     message.set_content(draft.immutable_approved_body or draft.body)
-    return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+    return message
 
 
 def send_approved_draft(settings: Settings, draft_id: str, confirmation_text: str, idempotency_key: str) -> dict:
@@ -66,7 +66,11 @@ def send_approved_draft(settings: Settings, draft_id: str, confirmation_text: st
             raise ValidationFailureError("The approved recipient and the draft recipient no longer match.")
         recipient = draft.approved_recipient or draft.recipient
         thread_id = draft.gmail_thread_id
-        raw = _mime_message(draft)
+        proposal = session.get(DestinationProposalRow, draft.destination_proposal_id) if draft.destination_proposal_id else None
+        intake = session.get(IntakeItemRow, proposal.intake_id) if proposal else None
+        original = session.get(GmailMessageRow, intake.gmail_message_id) if intake and intake.gmail_message_id else None
+        original_gmail_id = original.gmail_message_id if original and original.gmail_thread_id == thread_id else None
+        message = _mime_message(draft)
         from sqlalchemy import update
         claimed = session.execute(update(SupplierEmailDraftRow).where(
             SupplierEmailDraftRow.id == draft_id, SupplierEmailDraftRow.status == "approved"
@@ -75,7 +79,7 @@ def send_approved_draft(settings: Settings, draft_id: str, confirmation_text: st
             raise ValidationFailureError("This draft is already being sent")
         session.commit()
 
-    body = {"raw": raw}
+    body = {}
     if thread_id:
         body["threadId"] = thread_id
     try:
@@ -83,6 +87,14 @@ def send_approved_draft(settings: Settings, draft_id: str, confirmation_text: st
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(Request())
         service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
+        if thread_id and original_gmail_id:
+            parent = service.users().messages().get(userId="me", id=original_gmail_id, format="metadata",
+                                                     metadataHeaders=["Message-ID", "References"]).execute()
+            headers = {header["name"].casefold(): header["value"] for header in parent.get("payload", {}).get("headers", [])}
+            if headers.get("message-id"):
+                message["In-Reply-To"] = headers["message-id"]
+                message["References"] = " ".join(filter(None, (headers.get("references"), headers["message-id"])))
+        body["raw"] = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
         created = service.users().drafts().create(userId="me", body={"message": body}).execute(num_retries=0)
         gmail_draft_id = created.get("id")
         if not gmail_draft_id:

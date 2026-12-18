@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, literal_column
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql.elements import ColumnElement
 
 SCHEMA_VERSION = 16
 
@@ -441,3 +442,9 @@ class DestinationProposalRow(Base):
     result_json: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(32))
     updated_at: Mapped[str] = mapped_column(String(32))
+
+    @classmethod
+    def newest_first(cls) -> tuple[ColumnElement[str], ColumnElement[int]]:
+        # Created timestamps have second precision. SQLite rowid preserves
+        # insertion order for versions written in the same second.
+        return cls.created_at.desc(), literal_column("destination_proposals.rowid", Integer).desc()

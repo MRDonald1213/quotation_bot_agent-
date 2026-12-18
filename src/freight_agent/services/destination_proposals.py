@@ -5,10 +5,11 @@ import hashlib
 import json
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 from ..agents.destination_extractor import run_extraction
 from ..config import Settings
@@ -17,7 +18,11 @@ from ..db.models import DestinationProposalRow, SupplierDatabaseRow, IntakeItemR
 from ..domain.exceptions import NotFoundError, ValidationFailureError
 
 logger = logging.getLogger("freight_agent.destination_proposals")
-DESTINATION_EXTRACTION_VERSION = "2026-12-08.2"
+DESTINATION_EXTRACTION_VERSION = "2026-12-08.3"
+_DURATION_VALUE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:calendar\s+|business\s+|working\s+)?"
+    r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?)\b", re.I,
+)
 
 
 def _explicit_not_applicable(value: str) -> bool:
@@ -28,6 +33,8 @@ def _explicit_not_applicable(value: str) -> bool:
 def validated(field: dict, value: str) -> str | None:
     from .supplier_workflow import _validate_field
     value = value.strip()
+    if field["name"] == "Delivery_Time" and not _DURATION_VALUE.search(value):
+        return None
     kind = field.get("type", "text")
     if kind in {"number", "currency"}:
         if not re.fullmatch(r"[€£$¥]?\s*\d+(?:,\d{3})*(?:\.\d+)?", value):
@@ -66,7 +73,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                           "supplier_performance", "internal_risk_level"}
     normalize_label = lambda value: re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).strip()
     source_lines = source.splitlines()
-    # Explicit labelled values are deterministic. The local model handles prose.
+    # Explicit labelled values are deterministic. The configured model handles prose.
     for field in schema:
         name = field["name"]
         if name.casefold() in performance_fields or field.get("scope") in {"supplier_master", "system"}:
@@ -150,6 +157,9 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
             snippet = item.snippet or ""
             compact = lambda value: re.sub(r"[\s,]", "", value).casefold()
             valid = validated(allowed[item.field], item.value)
+            if item.field == "Delivery_Time" and valid is None:
+                model_notes.append("Delivery time candidate does not contain an explicit duration.")
+                continue
             if not snippet or snippet not in source or compact(item.value) not in compact(snippet) or valid is None:
                 (issues if allowed[item.field].get("required") else model_notes).append(
                     "Ungrounded or invalid value: " + item.field)
@@ -229,7 +239,7 @@ def list_proposals(settings: Settings, *, refresh_routes: bool = True) -> list[d
             select(DestinationProposalRow, SupplierDatabaseRow, IntakeItemRow)
             .join(SupplierDatabaseRow, DestinationProposalRow.database_id == SupplierDatabaseRow.id)
             .join(IntakeItemRow, DestinationProposalRow.intake_id == IntakeItemRow.id)
-            .order_by(DestinationProposalRow.created_at.desc())).all()
+            .order_by(*DestinationProposalRow.newest_first())).all()
         latest = {}
         for row, database, intake in rows:
             latest.setdefault(row.intake_id, payload(row, database, intake))
@@ -248,7 +258,7 @@ def get_proposal(settings: Settings, proposal_id: str) -> dict:
             SupplierDatabaseRow, DestinationProposalRow.database_id == SupplierDatabaseRow.id
         ).where(DestinationProposalRow.intake_id == row.intake_id,
                 DestinationProposalRow.id != row.id
-        ).order_by(DestinationProposalRow.created_at.desc())).all()
+        ).order_by(*DestinationProposalRow.newest_first())).all()
         current["previous_versions"] = [{"id": item.id, "status": item.status,
             "database_name": old_database.name, "created_at": item.created_at,
             "updated_at": item.updated_at,
@@ -494,7 +504,7 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
             previous = session.scalar(select(DestinationProposalRow).where(
                 DestinationProposalRow.intake_id == intake_id,
                 DestinationProposalRow.database_id == target,
-            ).order_by(DestinationProposalRow.created_at.desc()).limit(1))
+            ).order_by(*DestinationProposalRow.newest_first()).limit(1))
             previous_values = json.loads(previous.result_json or "{}").get("values", {}) if previous else {}
             old = session.scalar(select(DestinationProposalRow).where(
                 DestinationProposalRow.intake_id == intake_id, DestinationProposalRow.database_id == target, DestinationProposalRow.revision_key == revision_key))
@@ -541,7 +551,12 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                 intake_row = context.get(IntakeItemRow, intake_id)
                 received = (intake_row.received_at or intake_row.created_at) if intake_row else None
                 if received:
-                    result["values"]["Quotation_Received_Date"] = str(received)[:10]
+                    timestamp = received if isinstance(received, datetime) else datetime.fromisoformat(received)
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    result["values"]["Quotation_Received_Date"] = timestamp.astimezone(
+                        ZoneInfo(settings.app_timezone)
+                    ).date().isoformat()
                     result["field_status"]["Quotation_Received_Date"] = "system_metadata"
                     result["explanations"]["Quotation_Received_Date"] = "Taken from the received email/document timestamp, not inferred from quotation text."
                 result["values"]["Record_Data_Status"] = "Supplier-provided quotation; not independently verified"
@@ -676,6 +691,8 @@ def decide(settings: Settings, proposal_id: str, operation: str) -> dict:
         else:
             if row.status != "approved":
                 raise ValidationFailureError("Approve this destination record before import")
+            from .comparison_decisions import match_explicit_shipment
+            match_explicit_shipment(session, intake)
             values = {key: value or "" for key, value in result["values"].items()}
             _, backup = _append_row(settings, database, values)
             result["backup_filename"] = Path(backup).name

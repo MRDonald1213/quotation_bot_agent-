@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,10 +13,21 @@ from freight_agent.config import Settings
 from freight_agent.db import engine as db_engine
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sample_quotes"
+BUNDLED_SUPPLIER_MASTER = Path(__file__).parents[1] / "mock_data" / "Supplier_Master_Database.csv"
 
 
 @pytest.fixture()
-def settings(tmp_path: Path, monkeypatch) -> Settings:
+def empty_supplier_master(tmp_path: Path) -> Path:
+    path = tmp_path / BUNDLED_SUPPLIER_MASTER.name
+    with BUNDLED_SUPPLIER_MASTER.open(encoding="utf-8-sig", newline="") as source:
+        header = next(csv.reader(source))
+    with path.open("w", encoding="utf-8", newline="") as target:
+        csv.writer(target).writerow(header)
+    return path
+
+
+@pytest.fixture()
+def settings(tmp_path: Path, monkeypatch, empty_supplier_master: Path) -> Settings:
     # Tests use deterministic local fakes and must not inherit a developer's
     # remote model credentials from the process environment.
     for key in ("LLM_API_KEY", "OPENAI_API_KEY", "LLM_BASE_URL", "OPENAI_BASE_URL",
@@ -27,6 +40,7 @@ def settings(tmp_path: Path, monkeypatch) -> Settings:
         ollama_model="fake-model",
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         workspace_dir=tmp_path / "workspace",
+        supplier_master_csv_path=empty_supplier_master,
         llm_max_retries=0,
     )
     from freight_agent.db.engine import get_session
@@ -75,3 +89,24 @@ def quote_a_file() -> Path:
 @pytest.fixture()
 def newsletter_file() -> Path:
     return FIXTURES / "unrelated_newsletter.txt"
+
+
+@pytest.fixture()
+def master_quote_file(tmp_path: Path, fake_llm: FakeLLM) -> Path:
+    valid_until = date.today() + timedelta(days=60)
+    path = tmp_path / "master_quote.txt"
+    path.write_text(
+        "Supplier Name: Baltic Freight\nQuotation Reference: BALTIC-001\n"
+        "Origin City: Baku\nOrigin Country: Azerbaijan\n"
+        "Destination City: Hamburg\nDestination Country: Germany\n"
+        "Transport Mode: Ocean\nCargo Type: General cargo\nQuoted Price: 1200\n"
+        "Currency: USD\nPricing Basis: per 40HC container\nDelivery Time: 12 days\n"
+        f"Quotation Valid Until: {valid_until}\nPayment Terms: Net 30\n",
+        encoding="utf-8",
+    )
+    fake_llm.responses["You are a document classifier"] = {
+        "is_freight_quote": True, "reason": "Freight quote fixture", "confidence": 0.99,
+        "needs_human_review": False, "document_type": "carrier_quote",
+    }
+    fake_llm.responses["DESTINATION_SCHEMA"] = {"fields": [], "issues": []}
+    return path

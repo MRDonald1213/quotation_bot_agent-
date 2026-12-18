@@ -147,7 +147,7 @@ def test_incompatible_currencies_need_explicit_fx(settings,quote):
 def test_price_does_not_infer_unit_or_currency():
     from freight_agent.services.validation import validate_extraction
     from freight_agent.domain.models import QuoteExtraction
-    extraction=QuoteExtraction(base_price=Decimal('1200'),field_evidence=[{'field_name':'base_price','snippet':'$1,200'}])
+    extraction=QuoteExtraction(base_price=Decimal('1200'),field_evidence=[{'confidence': 0.95, 'field_name':'base_price','snippet':'$1,200'}])
     cleaned,*_=validate_extraction(extraction,'$1,200','quote.txt')
     assert cleaned.base_price==Decimal('1200')
     assert cleaned.currency is None and cleaned.pricing_unit is None
@@ -156,7 +156,7 @@ def test_price_does_not_infer_unit_or_currency():
 def test_unlabeled_supplier_name_with_real_evidence():
     from freight_agent.services.validation import validate_extraction
     from freight_agent.domain.models import QuoteExtraction
-    extraction=QuoteExtraction(carrier_name='TruckCO',field_evidence=[{'field_name':'carrier_name','snippet':'TruckCO'}])
+    extraction=QuoteExtraction(carrier_name='TruckCO',field_evidence=[{'confidence': 0.95, 'field_name':'carrier_name','snippet':'TruckCO'}])
     cleaned,_,statuses,_=validate_extraction(extraction,'TruckCO, Shenzhen to Beijing, $1,200','quote.txt')
     assert cleaned.carrier_name=='TruckCO'
     assert str(statuses['carrier_name'])=='accepted'
@@ -264,7 +264,7 @@ def test_informal_answer_uses_question_context_and_grounding(settings,quote,fake
         q=repos.get_quotation(str(quote.id));q.carrier_id=None;q.base_price=None;repos.update_quotation(q)
     turn=workspace.start_questions(settings,str(quote.id))
     fake_llm.responses={'filename="reply.txt"':{'carrier_name':'TruckCO','base_price':'120','field_evidence':[
-        {'field_name':'carrier_name','snippet':'TruckCO'},{'field_name':'base_price','snippet':'120'}]}}
+        {'confidence': 0.95, 'field_name':'carrier_name','snippet':'TruckCO'},{'confidence': 0.95, 'field_name':'base_price','snippet':'120'}]}}
     result=workspace.answer(settings,str(quote.id),turn['id'],"It is TruckCO and the freight price is 120.")
     assert result['status']=='updated'
     assert any('question_context' in prompt and 'carrier_name' in prompt for prompt in fake_llm.prompts)
@@ -367,7 +367,7 @@ def test_pipeline_without_database_classifies_but_does_not_extract(settings,tmp_
 def test_parser_location_overrides_model_claim():
     from freight_agent.services.validation import validate_extraction
     from freight_agent.domain.models import QuoteExtraction
-    extraction=QuoteExtraction(carrier_name='TruckCO',field_evidence=[{'field_name':'carrier_name','snippet':'TruckCO','page_or_sheet':'page 99'}])
+    extraction=QuoteExtraction(carrier_name='TruckCO',field_evidence=[{'confidence': 0.95, 'field_name':'carrier_name','snippet':'TruckCO','page_or_sheet':'page 99'}])
     _,evidence,_,_=validate_extraction(extraction,'[page 1]\nTruckCO\n[page 2]\nOther text','quote.pdf')
     assert evidence[0].page_or_sheet=='page 1'
 

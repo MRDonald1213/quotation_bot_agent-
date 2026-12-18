@@ -10,31 +10,60 @@
 }
 
 @plugin "./daisyui-theme.mjs" {
-  name: "freight";
+  name: "freight-dark";
   default: true;
-  prefersdark: false;
-  color-scheme: light;
-  --color-primary: #087f95;
-  --color-primary-content: #ffffff;
-  --color-secondary: #eaf6f8;
-  --color-secondary-content: #172b3a;
-  --color-accent: #086579;
-  --color-accent-content: #ffffff;
-  --color-neutral: #172b3a;
-  --color-neutral-content: #ffffff;
-  --color-base-100: #ffffff;
-  --color-base-200: #f6f8fa;
-  --color-base-300: #e1e8ed;
-  --color-base-content: #172b3a;
-  --color-success: #477a55;
-  --color-success-content: #ffffff;
-  --color-warning: #aa7b13;
-  --color-warning-content: #ffffff;
-  --color-error: #9b4b43;
-  --color-error-content: #ffffff;
-  --color-info: #2f6f8f;
-  --color-info-content: #ffffff;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-primary: #ffffff;
+  --color-primary-content: #101622;
+  --color-secondary: #253655;
+  --color-secondary-content: #eef0f6;
+  --color-accent: #91b6ff;
+  --color-accent-content: #101622;
+  --color-neutral: #253655;
+  --color-neutral-content: #eef0f6;
+  --color-base-100: #0b1017;
+  --color-base-200: #101622;
+  --color-base-300: #28344a;
+  --color-base-content: #f6f4ef;
+  --color-success: #91d4ae;
+  --color-success-content: #101622;
+  --color-warning: #efc477;
+  --color-warning-content: #101622;
+  --color-error: #f1a09e;
+  --color-error-content: #101622;
+  --color-info: #96b9ff;
+  --color-info-content: #101622;
   --radius-selector: 1rem;
   --radius-field: 0.5625rem;
-  --radius-box: 1rem;
+  --radius-box: 1.25rem;
+}
+
+@plugin "./daisyui-theme.mjs" {
+  name: "freight-light";
+  default: false;
+  color-scheme: light;
+  --color-base-100: #ffffff;
+  --color-base-200: #f9fbfc;
+  --color-base-300: #e8eaf0;
+  --color-base-content: #303643;
+  --color-primary: #6d3ed2;
+  --color-primary-content: #ffffff;
+  --color-secondary: #faf6fe;
+  --color-secondary-content: #5d30b8;
+  --color-accent: #5d30b8;
+  --color-accent-content: #ffffff;
+  --color-neutral: #303643;
+  --color-neutral-content: #ffffff;
+  --color-info: #386198;
+  --color-info-content: #ffffff;
+  --color-success: #16734c;
+  --color-success-content: #ffffff;
+  --color-warning: #905500;
+  --color-warning-content: #ffffff;
+  --color-error: #b42342;
+  --color-error-content: #ffffff;
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.875rem;
 }

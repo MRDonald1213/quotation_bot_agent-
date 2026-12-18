@@ -1,9 +1,12 @@
+import csv
 import json
 from pathlib import Path
+
 import pytest
 from freight_agent.db.engine import get_session
 from freight_agent.db.models import SupplierDatabaseRow, utcnow_iso, QuotationRow
 from freight_agent.services.intake import register_intake
+from freight_agent.services.supplier_databases import list_supplier_databases
 from freight_agent.services import destination_proposals as proposals
 from freight_agent.services.supplier_workflow import run_quotation_pipeline
 from freight_agent.domain.exceptions import ValidationFailureError
@@ -19,50 +22,59 @@ def classify_as_quote(fake_llm, *, relevant=True):
     }
 
 
-def setup(settings, tmp_path, text="Supplier Name: Baltic\nPrice: 1200"):
-    file = tmp_path / "quotation.txt"
-    file.write_text(text)
-    intake, _ = register_intake(settings, None, file)
-    for key, fields in [("a", ["Supplier_Name", "Price"]), ("b", ["Supplier_Name"])]:
-        csv = tmp_path / (key + ".csv")
-        csv.write_text(",".join(fields) + "\n")
-        schema = [{"name": name, "label": name.replace("_", " "), "type": "currency" if name == "Price" else "text", "required": True} for name in fields]
-        with get_session(settings) as session:
-            session.add(SupplierDatabaseRow(id=key, name="Baltic " + key, description="Baltic supplier records", category="carrier",
-                routing_aliases_json='[]', csv_filename=csv.name, csv_path=str(csv), schema_json=json.dumps(schema),
-                record_count=0, status="active", created_at=utcnow_iso(), updated_at=utcnow_iso()))
-            session.commit()
+def register_quote(settings, source: Path) -> str:
+    intake, _ = register_intake(settings, None, source)
     return str(intake.id)
 
 
-def test_multiple_destinations_are_extracted_before_any_canonical_quote(settings, tmp_path, monkeypatch, fake_llm):
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
-    monkeypatch.setattr("freight_agent.services.supplier_workflow._ensure_quotation_extracted", lambda *args: pytest.fail("general extraction must not run"))
-    result = run_quotation_pipeline(settings, intake_id)
-    assert {p['database_id'] for p in result['proposals']} == {'a', 'b'}
-    assert all(p['status'] == 'ready_for_approval' for p in result['proposals'])
-    assert result['proposals'][0]['values']['Price'] == '1200'
-    assert 'Price' not in result['proposals'][1]['values']
-    assert len(proposals.process(settings, intake_id)['proposals']) == 2
-    assert len(proposals.list_proposals(settings)) == 2
+def master_rows(settings) -> list[dict[str, str]]:
+    with settings.project_supplier_master_csv_path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_extracts_against_only_the_supplier_master(settings, master_quote_file):
+    intake_id = register_quote(settings, master_quote_file)
+    master, = list_supplier_databases(settings)
+    legacy_file = master_quote_file.with_name("legacy.csv")
+    legacy_file.write_text("Supplier_Name\n", encoding="utf-8")
+    with get_session(settings) as session:
+        session.add(SupplierDatabaseRow(
+            id="legacy", name="Old supplier file", csv_filename=legacy_file.name,
+            csv_path=str(legacy_file), schema_json="[]", routing_aliases_json="[]",
+            record_count=0, status="active", created_at=utcnow_iso(), updated_at=utcnow_iso(),
+        ))
+        session.commit()
+
+    row, = run_quotation_pipeline(settings, intake_id)["proposals"]
+    assert row["database_id"] == master["id"]
+    assert row["status"] == "ready_for_approval"
+    assert row["values"]["Quoted_Price"] == "1200"
+    assert row["evidence"]["Quoted_Price"] == "Quoted Price: 1200"
+    repeated, = proposals.process(settings, intake_id)["proposals"]
+    assert repeated["id"] == row["id"]
+    assert [p["id"] for p in proposals.list_proposals(settings)] == [row["id"]]
     with get_session(settings) as session:
         assert session.query(QuotationRow).count() == 0
+        assert session.get(SupplierDatabaseRow, "legacy").status == "disconnected"
+    assert master_rows(settings) == []
 
 
-def test_each_destination_requires_its_own_approval_and_import_is_idempotent(settings, tmp_path, fake_llm):
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
-    rows = proposals.process(settings, intake_id)['proposals']
-    a, b = rows
-    with pytest.raises(ValidationFailureError): proposals.decide(settings, a['id'], 'import')
-    proposals.decide(settings, a['id'], 'approve')
-    assert (tmp_path/'a.csv').read_text() == 'Supplier_Name,Price\n'
-    proposals.decide(settings, a['id'], 'import')
-    proposals.decide(settings, a['id'], 'import')
-    assert len((tmp_path/'a.csv').read_text().splitlines()) == 2
-    assert (tmp_path/'b.csv').read_text() == 'Supplier_Name\n'
-    assert proposals.decide(settings, b['id'], 'reject')['status'] == 'rejected'
+def test_approval_is_separate_from_idempotent_master_import(settings, master_quote_file):
+    intake_id = register_quote(settings, master_quote_file)
+    row, = proposals.process(settings, intake_id)["proposals"]
+    proposal_id = row["id"]
+    with pytest.raises(ValidationFailureError, match="Approve"):
+        proposals.decide(settings, proposal_id, "import")
+    assert master_rows(settings) == []
+
+    assert proposals.decide(settings, proposal_id, "approve")["status"] == "approved"
+    assert master_rows(settings) == []
+    assert proposals.decide(settings, proposal_id, "import")["status"] == "imported"
+    assert proposals.decide(settings, proposal_id, "import")["status"] == "imported"
+    record, = master_rows(settings)
+    assert record["Quotation_ID"] == row["values"]["Quotation_ID"]
+    assert record["Quotation_Reference"] == "BALTIC-001"
+    assert record["Quoted_Price"] == "1200"
 
 
 def test_unrelated_document_is_classified_without_running_destination_extraction(settings, tmp_path, fake_llm):
@@ -74,26 +86,37 @@ def test_unrelated_document_is_classified_without_running_destination_extraction
     assert 'You are a document classifier' in fake_llm.prompts[0]
 
 
-def test_schema_change_invalidates_approval(settings, tmp_path, fake_llm):
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
-    row = proposals.process(settings, intake_id)['proposals'][0]
+def test_schema_change_invalidates_approval(settings, master_quote_file):
+    intake_id = register_quote(settings, master_quote_file)
+    row, = proposals.process(settings, intake_id)["proposals"]
+    assert row["status"] == "ready_for_approval"
     with get_session(settings) as session:
-        db = session.get(SupplierDatabaseRow, row['database_id'])
-        db.schema_json = '[]'; session.commit()
-    with pytest.raises(ValidationFailureError): proposals.decide(settings, row['id'], 'approve')
+        database = session.get(SupplierDatabaseRow, row["database_id"])
+        database.schema_json = "[]"
+        session.commit()
+    with pytest.raises(ValidationFailureError, match="schema changed"):
+        proposals.decide(settings, row["id"], "approve")
 
 
-def test_failure_in_one_destination_does_not_stop_others(settings, tmp_path, monkeypatch, fake_llm):
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
-    real = proposals.extract
-    def extract(settings, schema, source):
-        if len(schema) == 2: raise RuntimeError('failure')
-        return real(settings, schema, source)
-    monkeypatch.setattr(proposals, 'extract', extract)
-    rows = proposals.process(settings, intake_id)['proposals']
-    assert [p['status'] for p in rows] == ['failed', 'ready_for_approval']
+def test_failed_extraction_can_be_retried(settings, master_quote_file, monkeypatch):
+    intake_id = register_quote(settings, master_quote_file)
+
+    def fail_extraction(*args):
+        raise RuntimeError("test extraction failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proposals, "extract", fail_extraction)
+        failed, = proposals.process(settings, intake_id)["proposals"]
+    assert failed["status"] == "failed"
+    assert failed["issues"] == ["Extraction failed: RuntimeError"]
+    assert master_rows(settings) == []
+    with pytest.raises(ValidationFailureError, match="validated, complete"):
+        proposals.decide(settings, failed["id"], "approve")
+
+    retried, = proposals.process(settings, intake_id)["proposals"]
+    assert retried["id"] == failed["id"]
+    assert retried["status"] == "ready_for_approval"
+    assert [p["id"] for p in proposals.list_proposals(settings)] == [retried["id"]]
 
 
 def test_model_values_require_exact_grounded_evidence(settings, fake_llm):
@@ -110,30 +133,51 @@ def test_invalid_types_are_not_importable():
     assert proposals.validated({'name':'Insurance','type':'boolean'}, 'maybe') is None
 
 
-def test_schema_reply_is_processed_without_manual_linking(settings, tmp_path, fake_llm):
+def test_single_thread_reply_updates_the_original_proposal(settings, master_quote_file):
     from freight_agent.db.models import GmailAccountRow, GmailMessageRow, IntakeItemRow
     from freight_agent.services.gmail_sync import process_inbound_reply
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
+
+    original_body = master_quote_file.read_text().replace("Delivery Time: 12 days\n", "")
+    master_quote_file.write_text(original_body)
+    intake_id = register_quote(settings, master_quote_file)
+    now = utcnow_iso()
+    reply_body = "Delivery Time: 12 days"
     with get_session(settings) as session:
-        session.add(GmailAccountRow(id='account',email='test@example.test',status='connected',created_at=utcnow_iso(),updated_at=utcnow_iso()))
+        session.add(GmailAccountRow(id="account", email="buyer@example.test", status="connected",
+                                    created_at=now, updated_at=now))
         session.flush()
-        for key, body in [('original','Supplier Name: Baltic\nPrice: 1200'), ('reply','Thanks for reviewing our quotation.')]:
-            session.add(GmailMessageRow(id=key,gmail_message_id=key,gmail_thread_id='thread',account_id='account',
-                sender='sales@example.test',recipients_json='[]',subject='Re: Baltic quote',body_text=body,
-                classification='SUPPLIER_QUOTATION_REPLY',processing_status='received',source_hash=key,created_at=utcnow_iso()))
+        for key, classification, body in (
+            ("original", "NEW_QUOTATION", original_body),
+            ("reply", "SUPPLIER_QUOTATION_REPLY", reply_body),
+        ):
+            session.add(GmailMessageRow(
+                id=key, gmail_message_id=key, gmail_thread_id="thread", account_id="account",
+                sender="sales@example.test", recipients_json="[]", subject="Baltic freight quote",
+                body_text=body, classification=classification, processing_status="received",
+                source_hash=key, created_at=now,
+            ))
         session.flush()
-        session.get(IntakeItemRow,intake_id).gmail_message_id='original'
+        session.get(IntakeItemRow, intake_id).gmail_message_id = "original"
         session.commit()
-    proposals.process(settings, intake_id)
-    assert process_inbound_reply(settings, 'reply') == 'ready_for_approval'
-    rows = proposals.list_proposals(settings)
-    assert len(rows) == 4
-    assert len({r['intake_id'] for r in rows}) == 2
+
+    original, = proposals.process(settings, intake_id)["proposals"]
+    assert original["missing"] == ["Delivery_Time"]
+    assert process_inbound_reply(settings, "reply") == "ready_for_approval"
+    assert process_inbound_reply(settings, "reply") == "ready_for_approval"
+    updated, = proposals.list_proposals(settings)
+    assert updated["id"] == original["id"]
+    assert updated["intake_id"] == intake_id
+    assert updated["missing"] == []
+    assert updated["values"]["Delivery_Time"] == "12 days"
+    reply, = updated["reply_history"]
+    assert reply["updated_fields"] == ["Delivery_Time"]
+    evidence = updated["evidence_history"]["Delivery_Time"][-1]
+    assert evidence["source_type"] == "supplier_reply"
+    assert evidence["snippet"] == reply_body
 
 
 def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_solved(
-    settings, tmp_path,
+    settings, master_quote_file,
 ):
     from freight_agent.db.models import (
         DestinationProposalRow, GmailAccountRow, GmailMessageRow,
@@ -142,7 +186,8 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     from freight_agent.services.gmail_drafts import list_drafts
     from freight_agent.services.supplier_workflow import generate_proposal_clarification_drafts
 
-    intake_id = setup(settings, tmp_path)
+    intake_id = register_quote(settings, master_quote_file)
+    master, = list_supplier_databases(settings)
     proposal_id = "proposal-for-follow-up"
     schema = [
         {"name": "Supplier_Name", "label": "Supplier name", "type": "text", "required": True,
@@ -172,7 +217,7 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
         ))
         intake.gmail_message_id = "follow-up-source"
         session.add(DestinationProposalRow(
-            id=proposal_id, intake_id=intake_id, database_id="a", status="needs_information",
+            id=proposal_id, intake_id=intake_id, database_id=master["id"], status="needs_information",
             schema_json=json.dumps(schema), revision_key="follow-up-revision",
             source_hash="follow-up-source", result_json=json.dumps(result),
             created_at=now, updated_at=now,
@@ -202,7 +247,7 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     assert follow_up
     with get_session(settings) as session:
         follow_up_row = session.get(SupplierEmailDraftRow, follow_up[0]["id"])
-        assert follow_up_row.subject.startswith("Follow-up:")
+        assert follow_up_row.subject == "Re: Baltic quote"
         assert "previous reply did not fully answer" in follow_up_row.body
         assert "Please provide a more detailed response" in follow_up_row.body
         assert json.loads(session.get(SupplierEmailDraftRow, first_id).requested_fields_json) == ["Price"]
@@ -227,17 +272,38 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     assert statuses[first_id] == "solved"
 
 
-def test_schema_revision_keeps_imported_history_and_creates_new_extraction(settings, tmp_path, fake_llm):
-    intake_id = setup(settings, tmp_path)
-    classify_as_quote(fake_llm)
-    first = proposals.process(settings, intake_id)['proposals'][0]
-    proposals.decide(settings, first['id'], 'approve')
-    proposals.decide(settings, first['id'], 'import')
-    with get_session(settings) as session:
-        db = session.get(SupplierDatabaseRow, first['database_id'])
-        schema = json.loads(db.schema_json); schema[0]['description']='Supplier identity stated in source'
-        db.schema_json=json.dumps(schema); session.commit()
-    revised = proposals.process(settings, intake_id)['proposals'][0]
-    assert revised['id'] != first['id']
-    assert revised['status'] == 'ready_for_approval'
-    assert len(proposals.list_proposals(settings)) == 3
+def test_schema_revision_keeps_imported_history_and_creates_new_extraction(
+    settings, master_quote_file, monkeypatch,
+):
+    from freight_agent.services import workspace
+
+    timestamp = utcnow_iso()
+    monkeypatch.setattr(proposals, "utcnow_iso", lambda: timestamp)
+    intake_id = register_quote(settings, master_quote_file)
+    first, = proposals.process(settings, intake_id)["proposals"]
+    proposals.decide(settings, first["id"], "approve")
+    proposals.decide(settings, first["id"], "import")
+
+    path = settings.project_supplier_master_csv_path
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    rows[0].append("Operator_Notes")
+    rows[1].append("")
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(rows)
+
+    assert proposals.list_proposals(settings)[0]["schema_current"] is False
+    revised, = proposals.reanalyze(settings, first["id"])["proposals"]
+    assert revised["id"] != first["id"]
+    assert revised["status"] == "ready_for_approval"
+    assert revised["schema_current"] is True
+    assert revised["created_at"] == first["created_at"]
+    assert "Operator_Notes" in revised["values"]
+    assert revised["values"]["Quotation_ID"] == first["values"]["Quotation_ID"]
+    assert [p["id"] for p in proposals.list_proposals(settings)] == [revised["id"]]
+    listed, = workspace.list_quotes(settings, include_intake=True)
+    assert listed["proposal_id"] == revised["id"]
+    previous, = proposals.get_proposal(settings, revised["id"])["previous_versions"]
+    assert previous["id"] == first["id"]
+    assert previous["status"] == "imported"
+    assert len(master_rows(settings)) == 1

@@ -129,7 +129,7 @@ freight health
 freight review
 ```
 
-The web app opens at `http://127.0.0.1:8765/`. To choose another port or prevent browser
+The project overview opens at `http://127.0.0.1:8765/`. Choose **Try it** to open the welcome page at `/welcome`, then **Log in** to enter the workspace at `/app`. To choose another port or prevent browser
 launching, run:
 
 ```bash
@@ -145,6 +145,8 @@ The canonical source file is `freight-agent/mock_data/Supplier_Master_Database.c
 The file contains the header only; it has no seeded supplier or quotation rows. Approved new offers append as new rows and do not replace earlier quotes. Legacy OTD and Billing Accuracy values are optional supplier metadata; they are not requested from quotations or used in quote comparisons. Do not create or connect additional supplier CSV databases. The Connections page exposes the single canonical master and Gmail.
 
 ### 5. Receive and process a quotation
+
+Set `APP_TIMEZONE` to an IANA time zone such as `Asia/Shanghai` to control the arrival day assigned to newly processed quotations. It defaults to UTC.
 
 1. Connect Gmail and choose **Receive messages**. Messages are classified before quotation details are extracted.
 2. Relevant emails and supported attachments are parsed automatically.

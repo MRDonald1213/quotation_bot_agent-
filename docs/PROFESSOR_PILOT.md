@@ -37,7 +37,13 @@ LLM_API_KEY=<your private project key>
 python3 scripts/run_professor_pilot.py --provider openai
 ```
 
-The runner verifies the configured endpoint before submitting the synthetic documents. It reports the chosen model and observed phase times. To exercise the local model explicitly, start Ollama and run `python3 scripts/run_professor_pilot.py --provider ollama`.
+For a hosted OpenAI-compatible gateway already configured in `.env`, use `--provider configured`. This mode requires a hosted key and does not select Ollama. Add `--serve 8767` to keep the completed synthetic workspace open on a separate local port until you stop the process. Open `http://127.0.0.1:8767/#/comparison` to inspect the results. The pilot uses its own database and has no access to your Gmail credentials.
+
+The runner reports the selected model and measured phase times. To exercise the local model explicitly, start Ollama and run `python3 scripts/run_professor_pilot.py --provider ollama`.
+
+### Hosted validation on 8 December 2026
+
+The configured OpenAI-compatible gateway ran `gpt-6.1-sol` against all four synthetic offers. All 60 field checks passed, the numbered reply updated COAST-01, and the reviewer-linked reply updated COAST-02. The confirmed totals matched the manual check above, and BUDGET-01 had no confirmed total. Measured software times were 43.85 seconds for intake, 3.39 seconds for reply processing and 0.03 seconds for approval, import and comparison. The local web assistant also generated a hosted-model answer about Coastal Freight. Gmail delivery and hands-on operator time remain separate checks.
 
 ## Measure operator time
 
@@ -53,3 +59,9 @@ Have an operator complete the same worksheet by hand, then use the app on the sa
 | Lowest confirmed total and exclusions | | |
 
 Calculate time saved from the two hands-on measurements. Automated runtimes are software timings and cannot establish human time savings. Repeat with a dedicated Gmail test mailbox to verify real receiving and delivery. For a follow-up trial, use authorized anonymized source messages and record any data-handling constraints before choosing the provider.
+
+## Live Gmail check
+
+After Google consent, the connected account must be able to open the inbox and list drafts. Send the four synthetic offers into a test mailbox, with both Coastal Freight offers coming from the same sender. Use **Mailbox → Sync inbox** to fetch and process incoming quotes even if automatic polling is paused. For a Gmail delivery test, launch the isolated admin instance with `ENABLE_GMAIL_SEND=true`. Review and approve the exact draft, then type `SEND` and click **Send email**. Verify the message in Gmail Sent under the original quotation thread. For a draft created before reply threading was fixed, set its subject to `Re:` followed by the original subject before approving it again.
+
+Reply in that thread to the numbered offer. To test ambiguity separately, send a reply from the same supplier with no quote reference in the subject or new message text. The reviewer must select the quote in Mailbox before its fields change. A test that uses one address to send and receive can verify Gmail transport and references, while the independent supplier-address checks belong in the separate-sender or synthetic runs.

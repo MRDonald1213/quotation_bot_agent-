@@ -106,6 +106,8 @@ python scripts/workflow_demo.py
 
 The demo helper uses synthetic data. Gmail OAuth is optional and is not needed for a local UI walkthrough. Do not configure Gmail for a judge environment unless the mailbox owner intentionally authorizes that connection.
 
+For a local admin workspace, select **Settings → Open connections** to manage Gmail. If Google rejects the stored authorization, select **Sign in to Google again** and complete consent in the browser. The local callback uses `http://127.0.0.1:8765/api/gmail/oauth/callback`. In Settings, a remote model shown as **Endpoint reachable** has passed a catalog check. Run the synthetic pilot to verify that the endpoint also accepts inference requests.
+
 ### Run checks
 
 ```bash

@@ -4,12 +4,14 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+from io import BytesIO
 from datetime import date, timedelta
 from pathlib import Path
 from time import perf_counter, sleep
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from freight_agent.api.app import create_app
 from freight_agent.config import Settings
@@ -109,6 +111,8 @@ def run_pilot(settings: Settings, *, send_draft=None, link_reply=None) -> dict:
         for key, value in expected.items():
             assert values.get(key) == value, (reference, key, values.get(key), value)
             checks += 1
+    initial = compare_supplier_master_quotes(settings, include_ready=True)
+    assert {q["Quotation_Reference"] for q in initial["quotes"]} == {"NORTH-01", "BUDGET-01"}
     assert extracted["COAST-01"]["missing"] == ["Delivery_Time"]
     with get_session(settings) as session:
         draft = session.query(SupplierEmailDraftRow).filter_by(
@@ -159,6 +163,10 @@ def run_pilot(settings: Settings, *, send_draft=None, link_reply=None) -> dict:
     with pytest.raises(ValidationFailureError, match="Approve"):
         proposals.decide(settings, fixed["id"], "import")
     assert compare_supplier_master_quotes(settings)["quotes"] == []
+    arrival = date.fromisoformat(fixed["values"]["Quotation_Received_Date"])
+    ready = compare_supplier_master_quotes(settings, arrival, include_ready=True)
+    assert len(ready["quotes"]) == 4
+    assert {q["review_stage"] for q in ready["quotes"]} == {"ready_for_approval"}
     start = perf_counter()
     for item in extracted.values():
         assert proposals.decide(settings, item["id"], "approve")["status"] == "approved"
@@ -172,7 +180,18 @@ def run_pilot(settings: Settings, *, send_draft=None, link_reply=None) -> dict:
     group, = report["groups"]
     assert group["lowest_price_quote_id"] == quote_by_ref["BUDGET-01"]["Quotation_ID"]
     assert group["lowest_confirmed_total_quote_id"] == quote_by_ref["NORTH-01"]["Quotation_ID"]
+    assert group["recommended_quote_id"] == quote_by_ref["NORTH-01"]["Quotation_ID"]
     assert group["quotes_with_unknown_total"] == 1
+    from freight_agent.services.daily_comparison import accept_offer, accepted_offers, findings
+    daily = compare_supplier_master_quotes(settings, arrival, include_ready=True)
+    assert len(daily["quotes"]) == 4
+    assert "North Transit" in findings(daily)[0]
+    winner = group["lowest_confirmed_total_quote_id"]
+    accept_offer(settings, arrival, winner, "test operator")
+    accept_offer(settings, arrival, winner, "test operator")
+    assert accepted_offers(settings, arrival) == {winner}
+    with pytest.raises(ValidationFailureError):
+        accept_offer(settings, arrival, quote_by_ref["COAST-01"]["Quotation_ID"], "test operator")
     return {"field_checks": checks, "confirmed_totals": manual_totals,
             "gmail_delivery": "simulated" if send_draft is not None else "skipped",
             "intake_seconds": round(intake_seconds, 2), "reply_seconds": round(reply_seconds, 2),
@@ -198,6 +217,9 @@ def test_professor_pilot(settings, tmp_path, fake_llm, monkeypatch):
     drafts = gmail.users.return_value.drafts.return_value
     drafts.create.return_value.execute.return_value = {"id": "fake-draft"}
     drafts.send.return_value.execute.return_value = {"id": "fake-delivery"}
+    gmail.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "payload": {"headers": [{"name": "Message-ID", "value": "<offer@example.test>"}]},
+    }
     monkeypatch.setattr("freight_agent.services.gmail_send._read_credentials",
                         lambda _: SimpleNamespace(expired=False))
     monkeypatch.setattr("freight_agent.services.gmail_send.build", lambda *args, **kwargs: gmail)
@@ -211,6 +233,14 @@ def test_professor_pilot(settings, tmp_path, fake_llm, monkeypatch):
             assert result.json()["sent_message_id"] == "fake-delivery"
             assert client.post(path, json=payload).json()["idempotent"] is True
             drafts.send.assert_called_once()
+            from base64 import urlsafe_b64decode
+            from email import message_from_bytes
+            sent = drafts.create.call_args.kwargs["body"]["message"]
+            mime = message_from_bytes(urlsafe_b64decode(sent["raw"]))
+            assert sent["threadId"] == "thread-coastal"
+            assert mime["Subject"] == "Re: Freight quotation COAST-01"
+            assert mime["In-Reply-To"] == "<offer@example.test>"
+            assert mime["References"] == "<offer@example.test>"
 
         def link_reply(message_id, proposal_id):
             result = client.post(f"/api/gmail/messages/{message_id}/process-reply",
@@ -230,6 +260,72 @@ def test_professor_pilot(settings, tmp_path, fake_llm, monkeypatch):
         report = client.get("/api/comparison/supplier-master")
         assert report.status_code == 200
         assert report.json()["groups"][0]["quotes_with_unknown_total"] == 1
+        arrival = report.json()["quotes"][0]["Quotation_Received_Date"]
+        daily = client.get("/api/comparison/supplier-master", params={"arrival_date": arrival})
+        assert daily.status_code == 200
+        assert daily.json()["quotes"]
+        assert all(quote["Quotation_Received_Date"] == arrival for quote in daily.json()["quotes"])
+        assert client.get("/api/comparison/supplier-master?arrival_date=2000-01-01").json()["groups"] == []
+        exported = client.get("/api/comparison/supplier-master/export.xlsx", params={"arrival_date": arrival})
+        assert exported.status_code == 200
+        assert "Freight_Comparison_" in exported.headers["content-disposition"]
+        budget = next(quote for quote in daily.json()["quotes"] if quote["Quotation_Reference"] == "BUDGET-01")
+        filtered_params = {"arrival_date": arrival, "quotation_id": budget["Quotation_ID"]}
+        filtered = client.get("/api/comparison/supplier-master", params=filtered_params)
+        assert filtered.status_code == 200
+        assert [quote["Quotation_Reference"] for quote in filtered.json()["quotes"]] == ["BUDGET-01"]
+        assert filtered.json()["groups"] == []
+        filtered_export = client.get("/api/comparison/supplier-master/export.xlsx", params=filtered_params)
+        assert filtered_export.status_code == 200
+        filtered_book = load_workbook(BytesIO(filtered_export.content))
+        assert filtered_book["Summary"]["C9"].value == "Budget Cargo"
+        assert filtered_book["Summary"]["D9"].value is None
+        filtered_brief = client.get("/api/comparison/daily/briefing", params=filtered_params)
+        assert filtered_brief.status_code == 200
+        assert "No compatible pair" in filtered_brief.json()["lines"][0]
+        workbook = load_workbook(BytesIO(exported.content))
+        assert workbook.sheetnames == ["Summary", "Price Breakdown", "AI Recommendation", "Quotations"]
+        summary = workbook["Summary"]
+        assert summary["C5"].value.date().isoformat() == arrival
+        assert summary["C5"].number_format == "dd.mm.yyyy"
+        totals = next(row for row in summary.iter_rows(min_row=10) if row[1].value == "Confirmed total")
+        assert [cell.value for cell in totals[2:]] == [
+            float(offer["confirmed_total"]) if offer["confirmed_total"] is not None else None
+            for offer in daily.json()["quotes"]
+        ]
+        assert all(cell.data_type == "n" for cell in totals[2:] if cell.value is not None)
+
+        with get_session(settings) as session:
+            completed = next(p for p in proposals.list_proposals(settings, refresh_routes=False)
+                             if p["values"].get("Quotation_Reference") == "NORTH-01")
+            now = utcnow_iso()
+            session.add(SupplierEmailDraftRow(
+                id="stale-draft", gmail_account_id="pilot", destination_proposal_id=completed["id"],
+                draft_type="missing_information", requested_fields_json='["Delivery_Time"]',
+                recipient="north@example.test", subject="Old transit question", body="Please confirm transit.",
+                status="draft", created_at=now, updated_at=now,
+            ))
+            session.commit()
+        draft = client.get("/api/supplier-email-drafts/stale-draft").json()
+        assert draft["can_review"] is False
+        assert client.post("/api/supplier-email-drafts/stale-draft/approve").status_code == 400
+
+        def ask(question):
+            response = client.post("/api/supplier-intelligence/query", json={"question": question})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        assert ask("Hello")["answer"].startswith("Hello!")
+        assert {row["reference"]: row["value"] for row in ask("Show payment terms")["details"]} == {
+            reference: "Net 30" for reference in PILOT_QUOTES
+        }
+        comparison, = ask("Compare matching suppliers")["details"]
+        assert "North Transit, USD 1200" in comparison["value"]
+        assert "Budget Cargo, USD 800" in comparison["value"]
+        assert "Offers with an unconfirmed total: 1" in comparison["value"]
+        gap, = ask("Find missing supplier information")["details"]
+        assert gap["reference"] == "BUDGET-01"
+        assert "Total cost unconfirmed" in gap["value"]
 
 
 def test_reply_matching_single_thread_and_unknown_explicit_reference():
@@ -265,3 +361,15 @@ def test_optional_omissions_and_invented_values_do_not_block_review(settings, fa
     assert not result["missing"]
     assert not result["issues"]
     assert "Ungrounded or invalid value: Origin_Port" in result["model_notes"]
+
+
+def test_service_scope_cannot_fill_missing_delivery_time(settings, fake_llm):
+    fake_llm.responses["DESTINATION_SCHEMA"] = {"fields": [
+        {"field": "Delivery_Time", "value": "Port to port", "snippet": "Service Type: Port to port",
+         "confidence": 0.99},
+    ], "issues": []}
+    result = proposals.extract(settings, [{"name": "Delivery_Time", "type": "text", "required": True}],
+                               "Service Type: Port to port")
+    assert result["values"]["Delivery_Time"] is None
+    assert result["missing"] == ["Delivery_Time"]
+    assert not result["issues"]

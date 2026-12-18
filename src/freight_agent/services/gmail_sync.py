@@ -97,7 +97,7 @@ def gmail_status(settings: Settings) -> dict:
         "configured": bool(settings.google_oauth_credentials_path),
         "accounts": [{"id": row.id, "email": row.email, "status": row.status, "last_synced_at": row.last_synced_at} for row in accounts],
         "stored_authorisation": _token_path(settings).is_file(),
-        "send_enabled": True,
+        "send_enabled": settings.enable_gmail_send,
         "warning": "Email sending is only permitted through an explicit human-confirmed Draft Review action.",
         "queue": queue_status(settings),
         **_SYNC_STATUS,
@@ -331,6 +331,8 @@ def _process_quotation_message(settings: Settings, message_id: str, text_content
     from ..parsers.base import parse_file
 
     with get_session(settings) as session:
+        message = session.get(GmailMessageRow, message_id)
+        received_at = message.sent_at if message else None
         attachment_labels = {Path(row.stored_path).name: row.filename for row in session.query(GmailAttachmentRow).filter(GmailAttachmentRow.message_id == message_id).all() if row.stored_path}
     parsed_text = text_content.strip()
     source_parts = [("Email body", "email", parsed_text, None, None)]
@@ -376,11 +378,12 @@ def _process_quotation_message(settings: Settings, message_id: str, text_content
                 existing.processing_status = "pending"
             if existing.gmail_message_id is None:
                 existing.gmail_message_id = message_id
+                existing.received_at = received_at or existing.received_at
             session.commit()
         else:
             row = IntakeItemRow(id=str(uuid4()), shipment_id=None, source_type="gmail_attachment" if evidence_path else "gmail_body",
                                 original_filename=filename, stored_path=str(stored_path.resolve()), content_sha256=digest,
-                                sender=sender, subject=subject, received_at=now, raw_text=parsed_text,
+                                sender=sender, subject=subject, received_at=received_at or now, raw_text=parsed_text,
                                 file_size_bytes=stored_path.stat().st_size if stored_path.is_file() else len(parsed_text.encode()),
                                 classification_status="pending", classification_reason="Gmail quotation waiting for classification",
                                 classification_confidence=None, classification_json=None, processing_status="pending",
@@ -836,6 +839,17 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
     finally:
         _SYNC_LOCK.release()
 
+
+def sync_and_read_gmail(settings: Settings, limit: int) -> dict:
+    """A manual sync also processes the queue when automatic polling is paused."""
+    limit = max(1, min(limit, 100))
+    result = gmail_sync(settings, limit)
+    if not settings.gmail_background_enabled and result["status"] == "succeeded":
+        for _ in range(limit):
+            if read_one_queued_message(settings) is None:
+                break
+    return result
+
 def gmail_inbox(settings: Settings, limit: int = 100) -> list[dict]:
     cutoffs = _ensure_receive_cutoffs(settings)
     with get_session(settings) as session:
@@ -930,7 +944,7 @@ def _read_queued_message(settings: Settings, message_row_id: str) -> str:
 
 
 def read_one_queued_message(settings: Settings) -> str | None:
-    """Read exactly one queued email, so the local model digests the mailbox step by step."""
+    """Read one queued email using the configured model."""
     message_row_id = _claim_next_queued(settings)
     if message_row_id is None:
         return None

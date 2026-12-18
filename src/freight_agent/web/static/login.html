@@ -1,1 +1,77 @@
-<!doctype html><html lang="en" data-theme="freight"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Freight AI Agent</title><link rel="stylesheet" href="/static/tailwind.generated.css"><link rel="stylesheet" href="/static/styles.css"></head><body class="login-page"><main class="login-card panel"><div class="brand">Freight <span>AI Agent</span></div><h1>Welcome back</h1><p>Sign in to your quotation workspace.</p><form id="login-form" class="supplier-form"><label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><p id="login-error" role="alert"></p><button class="btn" type="submit">Sign in</button></form></main><script src="/static/pages/login.js"></script></body></html>
+<!doctype html>
+<html lang="en" data-theme="freight-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in | Freight AI Agent</title>
+  <link rel="stylesheet" href="/static/tailwind.generated.css">
+  <link rel="stylesheet" href="/static/design.css">
+  <script src="/static/pages/login.js" defer></script>
+</head>
+<body class="entry-page">
+  <header class="navbar entry-header">
+    <div class="navbar-start">
+      <a href="/" class="btn btn-ghost entry-brand">Freight AI Agent</a>
+    </div>
+    <div class="navbar-end">
+      <a class="btn btn-outline" href="/welcome#how-it-works">How it works</a>
+    </div>
+  </header>
+
+  <main class="hero entry-main" id="main-content">
+    <div class="entry-stack">
+      <section class="entry-intro" aria-labelledby="entry-title">
+        <h1 id="entry-title">Freight quotes, <span><em>compared</em>.</span></h1>
+        <p>Turn supplier emails into comparable freight offers. Review missing charges, check the source and choose your carrier.</p>
+      </section>
+
+      <section class="card card-border entry-panel entry-login" aria-labelledby="login-title">
+        <div class="card-body">
+          <h2 id="login-title" class="card-title">Sign in</h2>
+          <form id="login-form">
+            <fieldset class="fieldset">
+              <div class="entry-field">
+                <label for="login-username">Username</label>
+                <input class="input" id="login-username" name="username" autocomplete="username" autocapitalize="none" required aria-describedby="login-error">
+              </div>
+              <div class="entry-field">
+                <label for="login-password">Password</label>
+                <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
+              </div>
+              <label class="label entry-password-option">
+                <input class="checkbox checkbox-sm" type="checkbox" id="password-toggle" aria-controls="login-password">
+                Show password
+              </label>
+              <p class="alert alert-error" id="login-error" role="alert" hidden></p>
+              <button class="btn btn-primary" type="submit">
+                <span id="login-spinner" class="loading loading-spinner loading-sm" hidden aria-hidden="true"></span>
+                Sign in
+              </button>
+            </fieldset>
+          </form>
+        </div>
+      </section>
+
+      <section class="card card-border entry-panel entry-preview" aria-label="Example quotation">
+        <div class="card-body">
+          <span class="badge badge-info badge-soft">Example quotation</span>
+          <h2 class="card-title">Shenzhen → Hamburg</h2>
+          <p>Ocean freight · 40HC container</p>
+          <div class="divider"></div>
+          <dl class="stats entry-quote-facts">
+            <div class="stat">
+              <dt class="stat-title">Quoted rate</dt>
+              <dd class="stat-value">USD 2,400</dd>
+            </div>
+            <div class="stat">
+              <dt class="stat-title">Additional charges</dt>
+              <dd class="stat-desc">Awaiting supplier reply</dd>
+            </div>
+          </dl>
+          <p>The agent drafts a question about destination fees before recommending an offer.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

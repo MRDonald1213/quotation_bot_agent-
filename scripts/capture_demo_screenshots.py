@@ -14,16 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "artifacts" / "demo-screenshots"
 BASE_URL = "http://127.0.0.1:8766"
 PAGES = [
-    ("01-overview.png", "/"),
-    ("02-quotations.png", "/#/quotations"),
-    ("03-drafts.png", "/#/drafts"),
-    ("04-comparison.png", "/#/comparison"),
-    ("05-suppliers.png", "/#/suppliers"),
-    ("06-archived.png", "/#/archived"),
-    ("07-notifications.png", "/#/notifications"),
-    ("08-settings.png", "/#/settings"),
-    ("09-connections.png", "/#/supplier"),
-    ("10-demo-mailbox.png", "/#/inbox"),
+    ("01-overview.png", "/app"),
+    ("02-quotations.png", "/app#/quotations"),
+    ("03-drafts.png", "/app#/drafts"),
+    ("04-comparison.png", "/app#/comparison"),
+    ("05-suppliers.png", "/app#/suppliers"),
+    ("06-archived.png", "/app#/archived"),
+    ("07-notifications.png", "/app#/notifications"),
+    ("08-settings.png", "/app#/settings"),
+    ("09-connections.png", "/app#/supplier"),
+    ("10-demo-mailbox.png", "/app#/inbox"),
 ]
 
 
@@ -49,7 +49,7 @@ def main() -> int:
         page.locator("input[name=username]").fill(settings.reviewer_username)
         page.locator("input[name=password]").fill(settings.reviewer_password)
         page.locator("#login-form button[type=submit]").click()
-        page.wait_for_url(f"{BASE_URL}/")
+        page.wait_for_url(f"{BASE_URL}/app")
         page.wait_for_function("document.body.dataset.role === 'reviewer'")
 
         for filename, route in PAGES:

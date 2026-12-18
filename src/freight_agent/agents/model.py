@@ -101,17 +101,18 @@ def check_openai_compatible(settings: Settings) -> tuple[bool, str, list[str]]:
     headers = {"Accept": "application/json"}
     if settings.active_llm_api_key:
         headers["Authorization"] = f"Bearer {settings.active_llm_api_key}"
-    request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            payload = json.loads(response.read().decode())
-    except urllib.error.HTTPError as exc:
-        if exc.code in {404, 405, 501}:
+        response = httpx2.get(f"{base_url.rstrip('/')}/models", headers=headers, timeout=5)
+        response.raise_for_status()
+        payload = response.json()
+    except httpx2.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code in {404, 405, 501}:
             return True, "Endpoint is reachable; it does not expose a model catalog.", []
-        if exc.code in {401, 403}:
-            return False, f"Endpoint authentication failed (HTTP {exc.code}). Check the configured model API key.", []
-        return False, f"Endpoint health request failed (HTTP {exc.code}).", []
-    except (urllib.error.URLError, OSError, ValueError):
+        if status_code in {401, 403}:
+            return False, f"Endpoint authentication failed (HTTP {status_code}). Check the configured model API key.", []
+        return False, f"Endpoint health request failed (HTTP {status_code}).", []
+    except (httpx2.RequestError, ValueError):
         return False, "Configured OpenAI-compatible endpoint is not reachable or returned invalid JSON.", []
 
     rows = payload.get("data", []) if isinstance(payload, dict) else []

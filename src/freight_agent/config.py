@@ -4,8 +4,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,17 @@ class Settings(BaseSettings):
     demo_login_enabled: bool = Field(default=True, validation_alias="DEMO_LOGIN_ENABLED")
     public_demo_mode: bool = Field(default=False, validation_alias="PUBLIC_DEMO_MODE")
     gmail_background_enabled: bool = Field(default=True, validation_alias="GMAIL_BACKGROUND_ENABLED")
+    app_timezone: str = Field(default="UTC", validation_alias="APP_TIMEZONE")
+
+    @field_validator("app_timezone")
+    @classmethod
+    def validate_app_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("APP_TIMEZONE must be an IANA time zone") from None
+        return value
+
     admin_username: str = Field(default="", validation_alias="ADMIN_USERNAME")
     admin_password: str = Field(default="", validation_alias="ADMIN_PASSWORD")
     reviewer_username: str = Field(default="", validation_alias="REVIEWER_USERNAME")

@@ -6,8 +6,10 @@ real services and database.
 """
 from __future__ import annotations
 
-import time
+import csv
 import json
+import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -67,6 +69,33 @@ EXTRACT_A = {
 def client(settings) -> TestClient:
     with TestClient(create_app(settings)) as test_client:
         yield test_client
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_gmail_monitor_follows_app_lifespan(settings, monkeypatch, enabled: bool) -> None:
+    starts: list[threading.Event] = []
+
+    def start_monitor(_settings, stop_event: threading.Event) -> threading.Thread:
+        starts.append(stop_event)
+        return threading.Thread()
+
+    monkeypatch.setattr("freight_agent.services.gmail_sync.start_background_monitor", start_monitor)
+    app = create_app(settings.model_copy(update={"gmail_background_enabled": enabled}))
+    assert starts == []
+    previous_stop_event = None
+    for start_count in (1, 2):
+        with TestClient(app):
+            stop_event = app.state.gmail_stop_event
+            assert stop_event is not previous_stop_event
+            assert not stop_event.is_set()
+            if enabled:
+                assert len(starts) == start_count
+                assert starts[-1] is stop_event
+            else:
+                assert starts == []
+                assert app.state.gmail_monitor_thread is None
+        assert stop_event.is_set()
+        previous_stop_event = stop_event
 
 
 # an invalid wording answer makes the service keep its rule-template questions
@@ -170,7 +199,7 @@ def test_remote_model_status_never_returns_the_api_key(settings, monkeypatch) ->
     assert api_key not in json.dumps(payload)
 
 
-def test_supplier_database_preview_connect_update_and_disconnect(client: TestClient, tmp_path: Path) -> None:
+def test_preview_is_available_but_noncanonical_csv_connections_are_rejected(client: TestClient, tmp_path: Path) -> None:
     csv_file = tmp_path / "freight_suppliers.csv"
     csv_file.write_text(
         "supplier_name,hourly_rate,currency,available_date\n"
@@ -193,112 +222,77 @@ def test_supplier_database_preview_connect_update_and_disconnect(client: TestCli
         "available_date": "date",
     }
 
-    connected = client.post(
+    upload_connection = client.post(
         "/api/supplier-databases",
         files={"file": (csv_file.name, csv_file.read_bytes(), "text/csv")},
-        data={
-            "name": "Freight & Carrier Rate Quotes",
-            "description": "Carrier supplier pricing by freight service and route",
-            "category": "Freight quotations",
-            "routing_aliases": '["freight", "carrier rates"]',
-            "schema_json": __import__("json").dumps(preview_payload["schema"]),
-        },
+        data={"name": "Other Carrier Rates"},
     )
-    assert connected.status_code == 201
+    assert upload_connection.status_code == 400
+    assert "canonical" in upload_connection.json()["error"]
+    path_connection = client.post(
+        "/api/supplier-databases/from-path",
+        json={"path": str(csv_file), "name": "Other Carrier Rates"},
+    )
+    assert path_connection.status_code == 400
+    assert "canonical" in path_connection.json()["error"]
+
+    database, = client.get("/api/supplier-databases").json()
+    assert database["csv_filename"] == "Supplier_Master_Database.csv"
+    assert database["record_count"] == 0
+
+
+def test_canonical_supplier_master_connection_and_import(
+        client: TestClient, empty_supplier_master: Path, master_quote_file: Path) -> None:
+    connected = client.post(
+        "/api/supplier-databases/from-path",
+        json={"path": str(empty_supplier_master), "name": "Supplier Master Database"},
+    )
+    assert connected.status_code == 201, connected.text
     database = connected.json()["database"]
     database_id = database["id"]
-    assert database["record_count"] == 2
-    assert len(database["schema"]) == 4
+    assert database["record_count"] == 0
+    assert [item["id"] for item in client.get("/api/supplier-databases").json()] == [database_id]
 
-    listed = client.get("/api/supplier-databases").json()
-    assert [item["id"] for item in listed] == [database_id]
+    master_url = f"/api/supplier-databases/{database_id}"
+    updated = client.patch(master_url, json={"description": "Carrier and quotation records"})
+    assert updated.status_code == 200, updated.text
+    detail = client.get(master_url).json()
+    assert detail["description"] == "Carrier and quotation records"
+    assert detail["provider_type"] == "csv"
+    assert detail["connection_type"] == "csv_path"
 
-    updated = client.patch(
-        "/api/supplier-databases/" + database_id,
-        json={"description": "Updated freight supplier database"},
-    )
-    assert updated.status_code == 200
-    assert updated.json()["database"]["description"] == "Updated freight supplier database"
+    intake_id = _upload(client, master_quote_file)["results"][0]["intake_id"]
+    processed = client.post(f"/api/supplier-quotations/{intake_id}/process")
+    assert processed.status_code == 200, processed.text
+    proposal, = processed.json()["proposals"]
+    assert proposal["database_id"] == database_id
+    assert proposal["status"] == "ready_for_approval"
+    proposal_url = f"/api/destination-proposals/{proposal['id']}"
+    assert client.post(f"{proposal_url}/import").status_code == 400
 
-    detail = client.get("/api/supplier-databases/" + database_id)
-    assert detail.status_code == 200
-    assert detail.json()["name"] == "Freight & Carrier Rate Quotes"
-    assert detail.json()["provider_type"] == "csv"
-    assert detail.json()["connection_type"] == "csv_path"
-
-    reanalyzed = client.post("/api/supplier-databases/" + database_id + "/reanalyze")
-    assert reanalyzed.status_code == 200
-    assert reanalyzed.json()["database"]["record_count"] == 2
-    assert reanalyzed.json()["database"]["provider_type"] == "csv"
-
-    deleted = client.delete("/api/supplier-databases/" + database_id)
-    assert deleted.status_code == 200
-    assert deleted.json()["database"]["status"] == "disconnected"
-    assert client.get("/api/supplier-databases").json() == []
-    assert client.get("/api/supplier-databases/" + database_id).status_code == 404
-
-
-def test_complete_supplier_database_flow(client: TestClient, tmp_path: Path) -> None:
-    csv_file = tmp_path / "fuel_suppliers.csv"
-    csv_file.write_text(
-        "supplier_name,fuel_type,currency,unit_price,unit,valid_until\n"
-        "Fuel House Baku,Diesel,EUR,1.42,Litre,2026-12-15\n"
-        "Metro Fuel Co,Diesel,EUR,1.38,Litre,2026-12-20\n",
-        encoding="utf-8",
-    )
-    preview = client.post("/api/supplier-databases/preview", files={"file": (csv_file.name, csv_file.read_bytes(), "text/csv")})
-    schema = preview.json()["schema"]
-    for field in schema:
-        if field["name"] in {"supplier_name", "fuel_type", "currency", "unit_price", "unit"}:
-            field["required"] = True
-    connected = client.post(
-        "/api/supplier-databases",
-        files={"file": (csv_file.name, csv_file.read_bytes(), "text/csv")},
-        data={"name": "Fleet Fuel Suppliers", "description": "Fuel supplier quotations for fleet operations",
-              "category": "Fuel quotations", "routing_aliases": '["fuel","diesel","fleet"]',
-              "schema_json": json.dumps(schema)},
-    )
-    database_id = connected.json()["database"]["id"]
-
-    quotation = tmp_path / "fuel_quote.txt"
-    quotation.write_text(
-        "Supplier name: New Fuel Supplier\nFuel type: Diesel\nCurrency: EUR\nUnit price: 1.29 EUR per litre\nUnit: Litre\nValid until: 2026-12-31\n",
-        encoding="utf-8",
-    )
-    with quotation.open("rb") as handle:
-        upload = client.post("/api/documents", files={"files": (quotation.name, handle)}, data={"on_duplicate": "error"})
-    intake_id = upload.json()["results"][0]["intake_id"]
-
-    # The generic CSV adapter remains supported independently of freight extraction.
-    # A fuel-only document must not bypass canonical freight classification gates.
-    from freight_agent.services.supplier_workflow import process_supplier_quotation
-    action = process_supplier_quotation(client.app.state.settings, intake_id, database_id)
-    assert action["database_id"] == database_id
-    assert action["status"] == "ready_for_approval"
-    assert action["proposed_row"]["supplier_name"] == "New Fuel Supplier"
-    assert action["proposed_row"]["unit_price"] == "1.29"
-
-    approved = client.post(f"/api/supplier-actions/{action['id']}/approve")
+    initial_master = empty_supplier_master.read_bytes()
+    approved = client.post(f"{proposal_url}/approve")
     assert approved.status_code == 200, approved.text
-    assert approved.json()["action"]["status"] == "approved"
-    imported = client.post(f"/api/supplier-actions/{action['id']}/import")
-    assert imported.status_code == 200
-    created = imported.json()["action"]
-    assert created["status"] == "record_created"
-    assert created["created_csv_row"]["supplier_name"] == "New Fuel Supplier"
+    assert approved.json()["status"] == "approved"
+    assert empty_supplier_master.read_bytes() == initial_master
 
-    second_approval = client.post(f"/api/supplier-actions/{action['id']}/approve")
-    assert second_approval.status_code == 200
+    for _ in range(2):
+        imported = client.post(f"{proposal_url}/import")
+        assert imported.status_code == 200, imported.text
+        assert imported.json()["status"] == "imported"
+    with empty_supplier_master.open(encoding="utf-8", newline="") as handle:
+        record, = csv.DictReader(handle)
+    assert record["Supplier_Name"] == "Baltic Freight"
+    assert record["Quotation_Reference"] == "BALTIC-001"
+    assert record["Quoted_Price"] == "1200"
 
-    chat = client.post("/api/supplier-agent/chat", json={"question": "Which is the cheapest fuel supplier?", "database_id": database_id})
-    assert chat.status_code == 200
-    assert "1.29" in chat.json()["answer"] or "lowest" in chat.json()["answer"]
-    assert chat.json()["citations"]
-
-    managed_csv = Path(connected.json()["database"]["csv_path"])
-    lines = managed_csv.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 4
-    assert any("New Fuel Supplier" in line for line in lines)
+    reanalyzed = client.post(f"{master_url}/reanalyze")
+    assert reanalyzed.status_code == 200, reanalyzed.text
+    assert reanalyzed.json()["database"]["record_count"] == 1
+    disconnected = client.delete(master_url)
+    assert disconnected.status_code == 400
+    assert "cannot be disconnected" in disconnected.json()["error"]
+    assert client.get(master_url).json()["status"] == "active"
 
 
 def test_dashboard_counts_come_from_the_database(client: TestClient, settings) -> None:
@@ -682,11 +676,32 @@ def test_unknown_action_returns_404(client: TestClient) -> None:
 
 
 def test_static_app_shell_is_served(client: TestClient) -> None:
-    page = client.get("/").text
+    page = client.get("/app").text
     assert "Freight AI Agent" in page
     for asset in ("/static/api.js", "/static/app.js", "/static/styles.css"):
         assert client.get(asset).status_code == 200
     assert client.get("/static/../secret.env").status_code in (400, 404)
+
+
+def test_overview_welcome_and_login_are_public_but_workspace_requires_a_session(settings) -> None:
+    configured = settings.model_copy(update={"demo_login_enabled": True})
+    with TestClient(create_app(configured)) as client:
+        overview = client.get("/")
+        assert overview.status_code == 200
+        assert 'href="/welcome"' in overview.text and "Try it" in overview.text
+        welcome = client.get("/welcome")
+        assert welcome.status_code == 200
+        assert 'id="how-it-works"' in welcome.text
+        assert 'href="/login"' in welcome.text
+        assert 'id="login-form"' in client.get("/login").text
+        protected = client.get("/app", follow_redirects=False)
+        assert protected.status_code == 303
+        assert protected.headers["location"] == "/login"
+        response = client.post("/api/login", json={"username": "admin", "password": "1234"})
+        assert response.status_code == 200
+        assert 'id="main-content"' in client.get("/app").text
+        assert client.post("/api/logout").status_code == 200
+        assert client.get("/app", follow_redirects=False).status_code == 303
 
 
 def test_review_payload_keeps_document_text_out_of_lists(client: TestClient, quote_a_file: Path) -> None:

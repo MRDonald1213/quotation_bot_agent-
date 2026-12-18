@@ -91,9 +91,9 @@ def _with_related(record: dict[str, Any], _data: dict[str, Any]) -> dict[str, An
     return dict(record)
 
 
-def _exact_lane(lane: dict[str, str], origin: str, destination: str) -> bool:
-    starts = {lane.get("Origin_City", "").casefold().strip(), lane.get("Origin_Port", "").casefold().strip()}
-    ends = {lane.get("Destination_City", "").casefold().strip(), lane.get("Destination_Port", "").casefold().strip()}
+def _exact_lane(lane: dict[str, str | None], origin: str, destination: str) -> bool:
+    starts = {(lane.get(field) or "").casefold().strip() for field in ("Origin_City", "Origin_Port")}
+    ends = {(lane.get(field) or "").casefold().strip() for field in ("Destination_City", "Destination_Port")}
     return origin.casefold().strip() in starts and destination.casefold().strip() in ends
 
 
@@ -236,6 +236,7 @@ def query(question: str, csv_path: Path | None = None) -> dict[str, Any]:
     return {"question": question, "origin": origin or None, "destination": destination or None,
             "requested_mode": requested_mode or None, "requested_capability": capability or None,
             "requested_equipment": requested_equipment or None,
+            "requested_payment": requested_payment or None,
             "supplier_comparison": [{"supplier": item} for item in named[:4]] if wants_compare else [],
             "exact_matches": exact, "partial_matches": partial,
             "explanation": explanation, "data_note": DATA_NOTE, "ranking": None}

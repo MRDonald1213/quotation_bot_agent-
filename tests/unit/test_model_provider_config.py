@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from io import BytesIO
-
+import httpx2
 import pytest
 from pydantic_ai.models.openai import OpenAIChatModel
 
@@ -84,13 +83,14 @@ def test_remote_health_probe_uses_api_key_without_sending_document_text(monkeypa
     )
     request_details: dict[str, str] = {}
 
-    def fake_urlopen(request, timeout):
-        request_details["url"] = request.full_url
-        request_details["authorization"] = request.get_header("Authorization") or ""
-        request_details["method"] = request.get_method()
-        return BytesIO(b'{"data":[{"id":"provider-model"}]}')
+    def fake_get(url, *, headers, timeout):
+        request = httpx2.Request("GET", url, headers=headers)
+        request_details["url"] = str(request.url)
+        request_details["authorization"] = request.headers["Authorization"]
+        request_details["method"] = request.method
+        return httpx2.Response(200, json={"data": [{"id": "provider-model"}]}, request=request)
 
-    monkeypatch.setattr("freight_agent.agents.model.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("freight_agent.agents.model.httpx2.get", fake_get)
 
     reachable, detail, models = check_model_provider(settings)
 

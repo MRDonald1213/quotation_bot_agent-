@@ -14,7 +14,7 @@ from googleapiclient.discovery import build
 
 from ..config import Settings
 from ..db.engine import get_session
-from ..db.models import AuditEventRow, GmailAccountRow, SupplierEmailDraftRow, utcnow_iso
+from ..db.models import AuditEventRow, DestinationProposalRow, GmailAccountRow, SupplierEmailDraftRow, utcnow_iso
 from ..domain.exceptions import ConfigurationError, NotFoundError, ValidationFailureError
 
 logger = logging.getLogger("freight_agent.gmail_drafts")
@@ -58,8 +58,25 @@ def _validate_content(recipient: str, cc: str, subject: str, body: str) -> None:
         raise ValidationFailureError("Verify one recipient, valid copied addresses, subject and email content")
 
 
+def _proposal_draft_has_open_fields(draft: SupplierEmailDraftRow, status: str, result: dict) -> bool:
+    if status != "needs_information":
+        return False
+    field_group = "uncertain" if draft.draft_type == "supplier_confirmation" else "missing"
+    outstanding = set(result.get(field_group) or [])
+    try:
+        requested = json.loads(draft.requested_fields_json or "[]")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(requested, list) and bool(outstanding if not requested else outstanding.intersection(requested))
+
+
 def assert_current(session, draft: SupplierEmailDraftRow) -> None:
     from ..db.models import QuotationRow, ClarificationTurnRow
+    if draft.destination_proposal_id:
+        proposal = session.get(DestinationProposalRow, draft.destination_proposal_id)
+        if proposal is None or not _proposal_draft_has_open_fields(
+                draft, proposal.status, json.loads(proposal.result_json or "{}")):
+            raise ValidationFailureError("This draft no longer has open clarification questions on its quotation")
     if draft.quotation_id:
         quotation = session.get(QuotationRow, draft.quotation_id)
         turn = session.get(ClarificationTurnRow, draft.clarification_turn_id) if draft.clarification_turn_id else None
@@ -93,15 +110,16 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
     """A draft is reviewed beside the quotation it answers: the human title, the supplier record it
     matched, the email it came from, the offer as it now stands, and the points still open. The page
     must not have to chase those links itself."""
-    from ..db.models import (DestinationProposalRow, GmailMessageRow, IntakeItemRow, QuotationRow,
+    from ..db.models import (GmailMessageRow, IntakeItemRow, QuotationRow,
                              SupplierDatabaseRow, SupplierQuotationActionRow)
     from .gmail_sync import _message_quotation_view
     from .quotation_naming import name_for_intake
 
     empty = {"name": None, "intake_id": None, "message_id": None, "supplier": None,
              "email_subject": None, "email_sent_at": None, "quotation": None,
-             "missing_fields": [], "resolution_status": None}
-    context = {d.id: {**empty, "name": d.subject} for d in drafts}
+             "missing_fields": [], "resolution_status": None, "destination_proposal_id": None}
+    context = {d.id: {**empty, "name": d.subject, "can_review": not d.destination_proposal_id}
+               for d in drafts}
     proposal_ids = {d.destination_proposal_id for d in drafts if d.destination_proposal_id}
     if proposal_ids:
         proposals = {row.id: row for row in session.query(DestinationProposalRow).filter(
@@ -135,6 +153,8 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
             label = name_for_intake(session, intake.id) or intake.original_filename
             context[draft.id] = {
                 **empty,
+                "destination_proposal_id": proposal.id,
+                "can_review": _proposal_draft_has_open_fields(draft, proposal.status, result),
                 "name": f"{supplier} · {reference}" if reference else f"{supplier} · {label}",
                 "intake_id": intake.id,
                 "message_id": message.id if message else None,
@@ -201,6 +221,7 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
                     or sender_label(message.sender if message else (intake.sender if intake else None))
                     or (database.name if database else None))
         context[draft.id] = {
+            **context[draft.id],
             "name": name_for_intake(session, action.intake_id) if action.intake_id else draft.subject,
             "intake_id": action.intake_id,
             "message_id": message.id if message else None,
@@ -220,10 +241,9 @@ def list_drafts(settings: Settings) -> list[dict]:
     with get_session(settings) as session:
         rows = session.query(SupplierEmailDraftRow).order_by(SupplierEmailDraftRow.updated_at.desc()).all()
         context = _draft_context(session, settings, list(rows))
-    return [{**context.get(row.id, {"name": row.subject}),
+    return [{**context[row.id],
              "id": row.id, "quotation_id": row.quotation_id, "clarification_turn_id": row.clarification_turn_id,
-             "destination_proposal_id": row.destination_proposal_id, "draft_type": row.draft_type,
-             "name": context.get(row.id, {}).get("name") or row.subject,
+             "draft_type": row.draft_type, "name": context[row.id]["name"] or row.subject,
              "recipient": row.recipient, "bound_recipient": row.bound_recipient,
              "recipient_locked": bool(row.bound_recipient), "cc": row.cc, "subject": row.subject,
              "body": row.body, "status": row.status, "gmail_draft_id": row.gmail_draft_id,
@@ -274,7 +294,8 @@ def get_draft(settings: Settings, draft_id: str) -> dict:
         context = _draft_context(session, settings, [draft]).get(draft.id, {})
         return {"id": draft.id, "name": context.get("name") or draft.subject,
                 "quotation_id": draft.quotation_id, "clarification_turn_id": draft.clarification_turn_id,
-                "destination_proposal_id": draft.destination_proposal_id, "draft_type": draft.draft_type,
+                "destination_proposal_id": context.get("destination_proposal_id"), "draft_type": draft.draft_type,
+                "can_review": context.get("can_review", False),
                 "recipient": draft.recipient, "bound_recipient": draft.bound_recipient,
                 "recipient_locked": bool(draft.bound_recipient), "cc": draft.cc, "subject": draft.subject,
                 "body": draft.body, "status": draft.status, "gmail_draft_id": draft.gmail_draft_id,

@@ -102,7 +102,7 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                 select(DestinationProposalRow, SupplierDatabaseRow).join(
                     SupplierDatabaseRow,
                     DestinationProposalRow.database_id == SupplierDatabaseRow.id,
-                ).order_by(DestinationProposalRow.created_at.desc())
+                ).order_by(*DestinationProposalRow.newest_first())
             ).all()
             proposal_by_intake = {}
             for proposal_row, database_row in proposal_rows:
@@ -145,6 +145,10 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                                       str(values.get(country) or "").strip()) if part)
                 can_approve = bool(proposal and proposal.status == "ready_for_approval")
                 can_import = bool(proposal and proposal.status == "approved")
+                filled = (
+                    sum(1 for field in required_fields if values.get(field["name"]) not in (None, ""))
+                    if proposal else None
+                )
                 result.append({"id": str(item.id), "record_type": "intake", "intake_item_id": str(item.id),
                     "proposal_id": proposal.id if proposal else None,
                     "supplier": values.get("Supplier_Name"),
@@ -154,7 +158,7 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                     "currency": values.get("Currency"), "base_price": values.get("Quoted_Price"),
                     "created_at": item.created_at.isoformat(), "review_status": review_status,
                     "stage": stage, "missing": missing, "conflicts": uncertain,
-                    "filled": sum(1 for field in required_fields if values.get(field["name"]) not in (None, "")),
+                    "filled": filled,
                     "required": len(required_fields) if proposal else None,
                     "can_approve": can_approve, "can_import": can_import,
                     "details": {"pricing_unit": values.get("Pricing_Basis")}})
@@ -343,7 +347,7 @@ def answer(settings: Settings, quote_id: str, turn_id: str, text: str) -> dict[s
             else:
                 continue
             values[field] = value
-            evidence.append({"field_name": field, "snippet": part})
+            evidence.append({"field_name": field, "snippet": part, "confidence": 1.0})
     if len(values) != len(questions):
         agent = make_agent(settings, QuoteExtraction,
             "Interpret answers only in relation to the supplied ordered questions. Return explicit facts with exact reply snippets. "
@@ -354,7 +358,7 @@ def answer(settings: Settings, quote_id: str, turn_id: str, text: str) -> dict[s
                 wrap_untrusted("quotation_context.json", quote.model_dump_json(), "existing_quotation")).output
         except Exception as exc:
             from ..domain.exceptions import ModelUnavailableError
-            raise ModelUnavailableError("The local model could not interpret this response. Keep the response and retry, or use numbered answers.") from exc
+            raise ModelUnavailableError("The configured model could not interpret this response. Keep the response and retry, or use numbered answers.") from exc
     else:
         from pydantic import ValidationError
         try:
@@ -432,13 +436,16 @@ def resolve(settings: Settings, quote_id: str, evidence_id: str, use_candidate: 
             field = ev.field_name
             from ..domain.models import Charge
             candidate_value = ev.value_as_extracted
+            # This is an explicit reviewer decision. Keep the original evidence
+            # confidence in the record and validate the chosen value and snippet.
+            reviewed_evidence = [{"field_name": field, "snippet": ev.snippet, "confidence": 1.0}]
             if field.startswith("charges:"):
                 charge = Charge.model_validate_json(candidate_value)
                 candidate = QuoteExtraction(charges=[charge])
             elif field in {"included_services", "excluded_services"}:
-                candidate = QuoteExtraction.model_validate({field: json.loads(candidate_value), "field_evidence": [{"field_name": field, "snippet": ev.snippet}]})
+                candidate = QuoteExtraction.model_validate({field: json.loads(candidate_value), "field_evidence": reviewed_evidence})
             elif field in QuoteExtraction.model_fields:
-                candidate = QuoteExtraction.model_validate({field: candidate_value, "field_evidence": [{"field_name": field, "snippet": ev.snippet}]})
+                candidate = QuoteExtraction.model_validate({field: candidate_value, "field_evidence": reviewed_evidence})
             else:
                 raise ValidationFailureError("This conflict requires structured reprocessing")
             from .validation import validate_extraction, compute_total_known_cost

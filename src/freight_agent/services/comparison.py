@@ -70,13 +70,40 @@ def _master_confirmed_total(quote: dict) -> Decimal | None:
     return total
 
 
-def compare_supplier_master_quotes(settings: Settings) -> dict:
+def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None = None,
+                                   quotation_ids: set[str] | None = None, *, include_ready: bool = False) -> dict:
     """Compare quote rows from the single supplier master only on identical terms."""
     supplier_master_file = settings.project_supplier_master_csv_path
     if not supplier_master_file.is_file():
         return {"quotes": [], "groups": [], "data_note": "Supplier_Master_Database.csv is missing."}
     with supplier_master_file.open("r", encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
+    stages = {}
+    if include_ready:
+        from sqlalchemy import select
+        from ..db.engine import get_session
+        from ..db.models import DestinationProposalRow, SupplierDatabaseRow
+
+        imported = {row.get("Quotation_ID") for row in rows}
+        seen = set()
+        with get_session(settings) as session:
+            proposals = session.execute(select(DestinationProposalRow, SupplierDatabaseRow)
+                .join(SupplierDatabaseRow, DestinationProposalRow.database_id == SupplierDatabaseRow.id)
+                .order_by(*DestinationProposalRow.newest_first()))
+            for proposal, database in proposals:
+                if Path(database.csv_path).resolve() != supplier_master_file.resolve() or database.status != "active":
+                    continue
+                key = (proposal.intake_id, proposal.database_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if proposal.status not in {"ready_for_approval", "approved"} or proposal.schema_json != database.schema_json:
+                    continue
+                values = json.loads(proposal.result_json).get("values", {})
+                identifier = values.get("Quotation_ID")
+                if identifier and identifier not in imported and identifier not in stages:
+                    rows.append(values)
+                    stages[identifier] = proposal.status
     quotes = []
     by_comparison_key: dict[tuple[str, ...], list[dict]] = {}
     required_for_comparison = ("Origin_City", "Origin_Country", "Destination_City", "Destination_Country",
@@ -85,6 +112,10 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
     demo_statuses = {"high_confidence", "demo"}
     for raw in rows:
         if not str(raw.get("Quotation_ID") or "").strip():
+            continue
+        if quotation_ids is not None and str(raw["Quotation_ID"]).strip() not in quotation_ids:
+            continue
+        if arrival_date is not None and str(raw.get("Quotation_Received_Date") or "").strip()[:10] != arrival_date.isoformat():
             continue
         try:
             confidence = json.loads(raw.get("Extraction_Confidence_JSON") or "{}")
@@ -168,6 +199,7 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             "field_status": field_status,
             "evidence": evidence,
             "comparison_group": None,
+            "review_stage": stages.get(raw.get("Quotation_ID"), "imported"),
         }
         valid_until = quote["Quotation_Valid_Until"]
         try:
@@ -233,6 +265,11 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
         lowest = min(comparable_prices, key=lambda quote: quote["_price"]) if comparable_prices else None
         complete = [quote for quote in group_quotes if quote["confirmed_total"] is not None]
         lowest_total = min(complete, key=lambda quote: Decimal(quote["confirmed_total"])) if complete else None
+        recommended = None
+        if lowest_total and len(complete) >= 2:
+            minimum = Decimal(lowest_total["confirmed_total"])
+            if sum(Decimal(quote["confirmed_total"]) == minimum for quote in complete) == 1:
+                recommended = lowest_total["Quotation_ID"]
         with_transit = [quote for quote in group_quotes if quote["_transit"] is not None and any(
             quote["field_status"][field]["status"] in demo_statuses
             for field in ("Transit_Time_Min_Days", "Delivery_Time", "Transit_Time_Max_Days"))]
@@ -273,7 +310,9 @@ def compare_supplier_master_quotes(settings: Settings) -> dict:
             "quotation_ids": [quote["Quotation_ID"] for quote in group_quotes],
             "lowest_price_quote_id": lowest["Quotation_ID"] if lowest else None,
             "lowest_confirmed_total_quote_id": lowest_total["Quotation_ID"] if lowest_total else None,
+            "recommended_quote_id": recommended,
             "quotes_with_unknown_total": len(group_quotes) - len(complete),
+            "chart_max_total": str(max((Decimal(q["confirmed_total"]) for q in complete), default=0) or 1),
             "fastest_quote_id": fastest["Quotation_ID"] if fastest else None,
             "most_flexible_payment_quote_id": payment_flexible["Quotation_ID"] if payment_flexible else None,
             "fewest_additional_charge_quote_ids": [qid for qid, count in documented_charge_counts.items()

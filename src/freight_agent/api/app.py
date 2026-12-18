@@ -12,6 +12,9 @@ import re
 import tempfile
 import threading
 import time
+from datetime import date
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from secrets import token_urlsafe
 from pathlib import Path
 from typing import Any
@@ -121,7 +124,23 @@ def create_app(settings: Settings) -> FastAPI:
     from ..db.engine import get_session
     from ..db.migrations import init_schema, schema_status
 
-    app = FastAPI(title="Freight AI Agent", version="0.1.0", docs_url=None, redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        stop_event = threading.Event()
+        app.state.gmail_stop_event = stop_event
+        app.state.gmail_monitor_thread = None
+        try:
+            if settings.gmail_background_enabled:
+                from ..services.gmail_sync import start_background_monitor
+
+                app.state.gmail_monitor_thread = start_background_monitor(settings, stop_event)
+            yield
+        finally:
+            stop_event.set()
+
+    app = FastAPI(
+        title="Freight AI Agent", version="0.1.0", docs_url=None, redoc_url=None, lifespan=lifespan,
+    )
     app.state.sessions = {}
     app.state.settings = settings
     app.state.runner = JobRunner()
@@ -151,7 +170,7 @@ def create_app(settings: Settings) -> FastAPI:
             return JSONResponse(status_code=403, content={
                 "ok": False, "error": "Live Gmail access is disabled for the public demo.",
             })
-        public = {"/login", "/api/login", "/api/session", "/health"}
+        public = {"/", "/welcome", "/login", "/api/login", "/api/session", "/health"}
         if settings.demo_login_enabled and request.url.path not in public and not request.url.path.startswith("/static/"):
             active_session = app.state.sessions.get(request.cookies.get("freight_session"))
             expiry = active_session.get("expires_at", 0) if isinstance(active_session, dict) else 0
@@ -255,7 +274,7 @@ def create_app(settings: Settings) -> FastAPI:
         if role is None:
             return JSONResponse(status_code=401, content={"error": "Incorrect username or password"})
         token = token_urlsafe(32)
-        app.state.sessions[token] = {"expires_at": time.time() + 8 * 3600, "role": role}
+        app.state.sessions[token] = {"expires_at": time.time() + 8 * 3600, "role": role, "username": username}
         response.set_cookie("freight_session", token, httponly=True, samesite="lax", max_age=8 * 3600)
         return {"ok": True, "role": role}
 
@@ -949,7 +968,7 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.gmail_sync import gmail_oauth_callback
 
         def oauth_redirect(result: str) -> RedirectResponse:
-            return RedirectResponse(url=f"/#/inbox?gmail_error={result}", status_code=303)
+            return RedirectResponse(url=f"/app#/inbox?gmail_error={result}", status_code=303)
 
         if not state:
             return oauth_redirect("invalid_state")
@@ -971,16 +990,16 @@ def create_app(settings: Settings) -> FastAPI:
             return oauth_redirect("authorization_failed")
         except Exception:
             return oauth_redirect("authorization_failed")
-        return RedirectResponse(url="/#/inbox?gmail_connected=1", status_code=303)
+        return RedirectResponse(url="/app#/inbox?gmail_connected=1", status_code=303)
 
     @app.post("/api/gmail/sync", status_code=200)
     def gmail_sync(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         """Synchronize in a job: receive the mailbox now; the background reader then works through it."""
-        from ..services.gmail_sync import gmail_sync as sync_mailbox
+        from ..services.gmail_sync import sync_and_read_gmail
 
         def work(job) -> dict[str, Any]:
-            job.progress = "receiving new mail…"
-            return sync_mailbox(settings, int(body.get("limit") or 25))
+            job.progress = "receiving and queuing new mail…"
+            return sync_and_read_gmail(settings, int(body.get("limit") or 25))
 
         return {"ok": True, "job": runner().submit("gmail-sync", "gmail", work,
                                                    max_seconds=_processing_budget_seconds(settings) * 4).as_dict()}
@@ -1121,9 +1140,105 @@ def create_app(settings: Settings) -> FastAPI:
         return list_supplier_master(settings, database_id)
 
     @app.get("/api/comparison/supplier-master")
-    def supplier_master_comparison() -> dict[str, Any]:
+    def supplier_master_comparison(arrival_date: date | None = None, quotation_id: list[str] | None = Query(default=None)) -> dict[str, Any]:
         from ..services.comparison import compare_supplier_master_quotes
-        return compare_supplier_master_quotes(settings)
+        from ..services.daily_comparison import accepted_offers
+        report = compare_supplier_master_quotes(settings, arrival_date, set(quotation_id) if quotation_id else None, include_ready=True)
+        if arrival_date:
+            report["accepted_ids"] = sorted(accepted_offers(settings, arrival_date))
+        return report
+
+    @app.get("/api/comparison/daily/briefing")
+    def daily_briefing(arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> dict:
+        from ..services.daily_comparison import briefing
+        return briefing(settings, arrival_date, set(quotation_id) if quotation_id else None)
+
+    @app.post("/api/comparison/daily/accept")
+    def accept_daily_offer(request: Request, arrival_date: date, body: dict[str, Any]) -> dict:
+        from ..services.daily_comparison import accept_offer
+        if settings.public_demo_mode:
+            raise ValidationFailureError("The public demo is read-only")
+        session = app.state.sessions.get(request.cookies.get("freight_session")) or {}
+        accept_offer(settings, arrival_date, str(body.get("quotation_id") or ""),
+                     session.get("username") or settings.admin_username or "Local administrator")
+        return {"accepted": True}
+
+    @app.get("/api/comparison/decisions")
+    def get_comparison_decisions(arrival_date: date) -> dict:
+        from ..services.comparison_decisions import comparison_decisions
+        return comparison_decisions(settings, arrival_date)
+
+    @app.post("/api/comparison/decisions")
+    def update_comparison_decisions(request: Request, arrival_date: date, body: dict[str, Any]) -> dict:
+        from ..services.comparison_decisions import comparison_decisions, decide_comparison, link_shipment
+
+        if settings.public_demo_mode:
+            raise ValidationFailureError("The public demo is read-only")
+        session = app.state.sessions.get(request.cookies.get("freight_session")) or {}
+        actor = session.get("username") or settings.admin_username or "Local administrator"
+        shipment = str(body.get("shipment_id") or "")
+        action = body.get("action")
+        if action == "create_shipment":
+            from ..services.shipments import create_shipment
+
+            fields = {key: str(body.get(key) or "").strip() for key in
+                      ("reference", "origin", "destination", "cargo_description")}
+            if any(not value or len(value) > 200 for value in fields.values()):
+                raise ValidationFailureError("Enter a request reference, origin, destination and cargo description (up to 200 characters each)")
+            created = create_shipment(settings, name=fields["reference"], **fields)
+            result = comparison_decisions(settings, arrival_date)
+            return {**result, "created_shipment_id": str(created.id)}
+        if action == "link":
+            link_shipment(settings, str(body.get("proposal_id") or ""), shipment, actor)
+        elif action == "select" and body.get("quotation_id"):
+            expected = body.get("expected_ids")
+            if not isinstance(expected, list) or not all(isinstance(item, str) for item in expected):
+                raise ValidationFailureError("Provide the offers shown in the comparison")
+            decide_comparison(settings, arrival_date, shipment, actor, str(body["quotation_id"]),
+                              body.get("revision"), expected, str(body.get("note") or "")[:1000],
+                              body.get("allow_expired") is True)
+        elif action == "reopen":
+            decide_comparison(settings, arrival_date, shipment, actor, None, body.get("revision"))
+        else:
+            raise ValidationFailureError("Choose a valid comparison action")
+        return comparison_decisions(settings, arrival_date)
+
+    @app.post("/api/comparison/explain")
+    def explain_comparison(arrival_date: date, body: dict[str, Any]) -> dict[str, str]:
+        from ..agents.chat_agent import phrase
+        from ..services.comparison_decisions import comparison_decisions
+
+        group = next((group for group in comparison_decisions(settings, arrival_date)["groups"]
+                      if group["shipment_id"] == body.get("shipment_id")), None)
+        pick = next((pick for pick in (group or {}).get("recommendations", [])
+                     if pick["id"] == body.get("quotation_id")), None)
+        if pick is None:
+            raise NotFoundError("No confirmed price recommendation for this offer")
+        findings = (
+            f"{pick['supplier']} has the lowest confirmed total of {pick['currency']} {pick['total']} "
+            f"{pick['basis']} across {pick['compatible_count']} compatible offers. "
+            f"Offers with unconfirmed totals: {pick['unknown_totals']}."
+        )
+        return {"explanation": phrase(settings, question="Explain the confirmed price recommendation.", findings=findings)}
+
+    @app.get("/api/comparison/supplier-master/export.xlsx")
+    def supplier_master_comparison_export(arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> Response:
+        from urllib.parse import quote
+
+        from ..services.comparison import compare_supplier_master_quotes
+        from ..services.comparison_export import comparison_filename, export_comparison
+
+        report = compare_supplier_master_quotes(settings, arrival_date, set(quotation_id) if quotation_id else None, include_ready=True)
+        if not report["quotes"]:
+            raise NotFoundError("No imported quotations for this arrival date")
+        routes = {f"{row['Origin_City']} to {row['Destination_City']}" for row in report["quotes"]
+                  if row["Origin_City"] and row["Destination_City"]}
+        filename = comparison_filename(arrival_date, next(iter(routes)) if len(routes) == 1 else None)
+        return Response(
+            export_comparison(report, arrival_date),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+        )
 
     @app.post("/api/supplier-master/{database_id}/sync")
     def supplier_master_sync(database_id: str) -> dict[str, Any]:
@@ -1145,17 +1260,17 @@ def create_app(settings: Settings) -> FastAPI:
     def action(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         return {"ok": True, **apply_action(settings, str(body.get("action") or ""), body)}
 
-    @app.on_event("shutdown")
-    def stop_gmail_monitor() -> None:
-        app.state.gmail_stop_event.set()
-
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    app.state.gmail_stop_event = threading.Event()
-    from ..services.gmail_sync import start_background_monitor
-    app.state.gmail_monitor_thread = start_background_monitor(settings, app.state.gmail_stop_event) if settings.gmail_background_enabled else None
-
     @app.get("/", include_in_schema=False)
+    def overview() -> FileResponse:
+        return FileResponse(STATIC_DIR / "overview.html")
+
+    @app.get("/welcome", include_in_schema=False)
+    def welcome() -> FileResponse:
+        return FileResponse(STATIC_DIR / "welcome.html")
+
+    @app.get("/app", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 

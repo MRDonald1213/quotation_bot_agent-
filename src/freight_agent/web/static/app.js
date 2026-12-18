@@ -18,7 +18,6 @@ const toasts = document.getElementById("toast");
 
 const state = {
   review: null,
-  status: null,
   session: null,
   dirty: false,
   busy: new Set(),
@@ -34,7 +33,7 @@ async function refreshSession() {
   }
   window.freightSession = state.session;
   if (!state.session.authenticated && state.session.demo) {
-    location.href = "/login";
+    location.href = "/login" + location.hash;
     return;
   }
   applyReviewerUi();
@@ -59,21 +58,18 @@ function applyReviewerUi() {
 
   const safeControls = "[data-reviewer-allowed], [role='tab'], [data-quote-filter], [data-question], #close-assistant";
   document.querySelectorAll("#view form:not([data-reviewer-allowed]), #assistant-drawer form:not([data-reviewer-allowed])")
-    .forEach(form => { form.hidden = true; form.style.setProperty("display", "none", "important"); });
+    .forEach(form => { form.hidden = true; });
   document.querySelectorAll("#view button, #view input[type='submit'], #view input[type='button'], #assistant-drawer button")
     .forEach(control => {
       if (!control.matches(safeControls)) {
         control.hidden = true;
-        control.style.setProperty("display", "none", "important");
       }
     });
   document.querySelectorAll("#view a[href^='mailto:']").forEach(link => {
     link.hidden = true;
-    link.style.setProperty("display", "none", "important");
   });
   document.querySelectorAll("#view .mailbox-link-reply, #view [data-reply-quotation]").forEach(control => {
     control.hidden = true;
-    control.style.setProperty("display", "none", "important");
   });
 }
 
@@ -148,7 +144,7 @@ function show(value, fallback) {
 }
 
 function chip(label, kind) {
-  return `<span class="chip ${kind || ""}">${esc(label)}</span>`;
+  return `<span class="chip ${kind ||""}">${esc(label)}</span>`;
 }
 
 const FIELD_LABELS = {
@@ -352,17 +348,18 @@ function openModal(options) {
     modalBody.innerHTML = options.body || "";
     modalConfirm.textContent = options.confirmLabel || "Confirm";
     modalConfirm.className = "btn" + (options.danger ? " destructive" : "");
-    modal.hidden = false;
+    modal.showModal();
     const input = options.input ? modalBody.querySelector("textarea") : null;
 
     function finish(value) {
-      modal.hidden = true;
+      modal.close();
       modalCancel.removeEventListener("click", onCancel);
       modalConfirm.removeEventListener("click", onConfirm);
-      document.removeEventListener("keydown", onKey);
+      modal.removeEventListener("cancel", onCancel);
       resolve(value);
     }
-    function onCancel() {
+    function onCancel(event) {
+      event.preventDefault();
       finish(null);
     }
     function onConfirm() {
@@ -377,12 +374,9 @@ function openModal(options) {
       }
       finish(value);
     }
-    function onKey(event) {
-      if (event.key === "Escape") finish(null);
-    }
     modalCancel.addEventListener("click", onCancel);
     modalConfirm.addEventListener("click", onConfirm);
-    document.addEventListener("keydown", onKey);
+    modal.addEventListener("cancel", onCancel);
     (input || modalConfirm).focus();
   });
 }
@@ -425,7 +419,7 @@ async function busy(key, work) {
 }
 
 function skeleton(message) {
-  view.innerHTML = `<p class="skeleton">${esc(message || "loading…")}</p>`;
+  view.innerHTML = `<div class="card card-body workspace-loading" role="status"><p>${esc(message || "Loading…")}</p><div class="skeleton" aria-hidden="true"></div></div>`;
 }
 
 function empty(message) {
@@ -435,7 +429,7 @@ function empty(message) {
 function fail(exc) {
   if (exc?.name === "AbortError") return;
   view.innerHTML = `<div class="note bad">${esc(errorText(exc))}</div>
-    <p><button class="btn neutral" data-act="reload">Try again</button></p>`;
+    <p><button class="btn btn-outline" data-act="reload" data-reviewer-allowed>Try again</button></p>`;
 }
 
 function jobLine(job) {
@@ -448,32 +442,20 @@ function jobLine(job) {
   return `<span class="jobline"><span class="dot warn"></span> Reading this document — ${esc(clip(job.progress, 60))}</span>`;
 }
 
-// ---------------------------------------------------------------- system bar
-async function refreshStatus() {
+function updateNotificationCount(count) {
+  const badge = document.getElementById("notification-count");
+  badge.hidden = count === 0;
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.closest("a").setAttribute("aria-label", count ? `Notifications, ${count} items` : "Notifications");
+}
+
+async function refreshNotificationCount() {
   try {
-    state.status = await api.get("/api/status");
-  } catch (exc) {
-    state.status = null;
+    const data = await api.get("/api/notifications");
+    updateNotificationCount(data.items.length);
+  } catch {
+    // Leave the last known count visible when the activity feed is unavailable.
   }
-  const host = document.getElementById("system");
-  if (!host) return;
-  if (!state.status) {
-    host.innerHTML = `<div class="line bad"><span class="dot bad"></span> Backend is not answering</div>
-      <div class="line">Start it with <code class="path">freight review</code></div>`;
-    return;
-  }
-  const s = state.status;
-  const model = s.model || s.ollama || {};
-  const provider = model.provider === "openai_compatible" ? "OpenAI-compatible endpoint" : "Ollama";
-  const modelLine = !model.reachable
-    ? `<div class="line bad"><span class="dot bad"></span> ${esc(provider)} unavailable</div>`
-    : model.model_installed === false
-      ? `<div class="line warn"><span class="dot warn"></span> ${esc(model.model)} is not listed by ${esc(provider)}</div>`
-      : `<div class="line"><span class="dot ok"></span> ${esc(model.model || "Model not configured")} · ${esc(provider)}</div>`;
-  host.innerHTML =
-    modelLine +
-    `<div class="line"><span class="dot ${s.database.initialized ? "ok" : "warn"}"></span> Database ${s.database.initialized ? "ready" : "needs init"}</div>` +
-    `<div class="line"><a href="#/settings">System details</a></div>`;
 }
 
 async function refreshDraftCount() {
@@ -490,7 +472,7 @@ async function refreshDraftCount() {
       !drafts.some((item) => item.clarification_turn_id === draft.id),
     ).length;
     if (routeEpoch !== window.freightRouteEpoch) return;
-    const count = drafts.filter((draft) => ["draft", "approved"].includes(draft.status)).length + localPending;
+    const count = drafts.filter((draft) => draft.can_review && ["draft", "approved"].includes(draft.status)).length + localPending;
     badge.textContent = count ? String(count) : "";
     badge.hidden = count === 0;
     badge.setAttribute("aria-label", `${count} pending clarification draft${count === 1 ? "" : "s"}`);
@@ -508,12 +490,15 @@ function parseHash() {
 
 function markActive(page) {
   const draftPage = ["drafts", "draft", "email-draft"].includes(page);
-  const activePage = page === "proposals" ? "quotations" : page;
+  const activePage = ({proposals:"quotations",documents:"inbox",gmail:"inbox",supplier:"settings"})[page] || page;
   for (const link of nav.querySelectorAll("a")) {
     const linkPage = (link.getAttribute("href") || "#/")
       .replace(/^#\/?/, "")
       .split("/")[0];
-    link.classList.toggle("active", linkPage === (activePage || "") || (linkPage === "drafts" && draftPage));
+    const selected = linkPage === (activePage || "") || (linkPage === "drafts" && draftPage);
+    link.classList.toggle("active", selected);
+    if (selected) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   }
 }
 
@@ -549,13 +534,15 @@ async function route() {
     setDirty(false);
   }
   const { page, id } = parseHash();
+  document.documentElement.dataset.theme = page === "comparison" ? "freight-light" : "freight-dark";
   if (page !== "inbox") { clearInterval(window.mailboxPoll); window.mailboxPoll = null; }
   markActive(page);
   const meta = PAGES[page] || PAGES[""];
   pageTitle.textContent = meta.title;
   pageGuide.textContent = meta.guide;
   skeleton("Loading workspace…");
-  await refreshStatus();
+  clearInterval(window.notificationsPoll);
+  if (page !== "notifications") void refreshNotificationCount();
   refreshDraftCount();
   if (window.freightRouteEpoch !== routeEpoch) return;
   try {
@@ -633,11 +620,49 @@ window.addEventListener("beforeunload", (event) => {
   }
 });
 
-const themeButton = document.getElementById("theme-toggle");
-function syncThemeControl(){const dark=document.documentElement.dataset.theme==="freight-dark";themeButton?.setAttribute("aria-label",`Switch to ${dark?'light':'dark'} mode`);themeButton?.setAttribute("title",`Switch to ${dark?'light':'dark'} mode`);const glyph=document.getElementById("theme-glyph");if(glyph)glyph.textContent=dark?'☀':'☾';const label=themeButton?.querySelector('.theme-label');if(label)label.textContent=dark?'Light mode':'Dark mode';}
-themeButton?.addEventListener("click",()=>{const next=document.documentElement.dataset.theme==="freight-dark"?'freight':'freight-dark';document.documentElement.dataset.theme=next;try{localStorage.setItem('freight-theme',next);}catch{}syncThemeControl();});
-syncThemeControl();
 
 route();
 
-document.getElementById("logout").onclick = async () => { await fetch("/api/logout", {method:"POST"}); location.href="/login"; };
+document.getElementById("logout").onclick = async () => { await fetch("/api/logout", {method:"POST"}); location.href="/welcome"; };
+
+const drawerToggle = document.getElementById("workspace-drawer");
+const menuTrigger = document.querySelector(".workspace-menu-toggle");
+const closeNavigation = () => {
+  if (!drawerToggle.checked) return;
+  drawerToggle.checked = false;
+  drawerToggle.dispatchEvent(new Event("change"));
+  menuTrigger.focus();
+};
+drawerToggle.addEventListener("change", () => {
+  menuTrigger.setAttribute("aria-expanded", String(drawerToggle.checked));
+  if (drawerToggle.checked) requestAnimationFrame(() => {
+    if (drawerToggle.checked) (nav.querySelector('[aria-current="page"]') || nav.querySelector('.primary-nav a'))?.focus();
+  });
+  else if (nav.contains(document.activeElement)) menuTrigger.focus();
+});
+menuTrigger.addEventListener("keydown", event => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    menuTrigger.click();
+  }
+});
+nav.addEventListener("click", event => {
+  if (event.target.closest("a,button")) closeNavigation();
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeNavigation();
+});
+
+const workspaceSearch = document.getElementById("workspace-search");
+workspaceSearch.addEventListener("submit", event => {
+  event.preventDefault();
+  if (document.documentElement.dataset.theme === "freight-light") {
+    window.searchFreightAnalytics?.(new FormData(workspaceSearch));
+    return;
+  }
+  const q = new FormData(workspaceSearch).get("q").trim();
+  window.WorkspacePages.resetQuoteFilters();
+  const target = "#/quotations" + (q ? "?" + new URLSearchParams({q}) : "");
+  if (location.hash === target) route();
+  else location.hash = target;
+});

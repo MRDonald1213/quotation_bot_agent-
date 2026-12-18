@@ -54,7 +54,7 @@ def reply_targets(session: Session, message: GmailMessageRow) -> list[ReplyTarge
         .where(GmailMessageRow.account_id == message.account_id, GmailMessageRow.id != message.id,
                GmailMessageRow.classification.in_(("NEW_QUOTATION", "UNCERTAIN")),
                SupplierDatabaseRow.status == "active")
-        .order_by(DestinationProposalRow.created_at.desc(), DestinationProposalRow.id.desc())
+        .order_by(*DestinationProposalRow.newest_first())
     ).all()
     targets = []
     proposal_sources: set[str] = set()

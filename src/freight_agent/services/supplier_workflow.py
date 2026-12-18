@@ -400,7 +400,9 @@ def _action_payloads(session, actions: list[SupplierQuotationActionRow]) -> list
     for payload in payloads:
         payload["database_matches"] = {
             key: value for key, value in payload["proposed_row"].items()
-            if str(payload["evidence"].get(key, "")).startswith("Matched existing")
+            if str(payload["evidence"].get(key, "")).startswith(
+                ("Matched existing", "Matched supplier master field for ")
+            )
         }
         payload["extracted_fields"] = {
             key: value for key, value in payload["proposed_row"].items()
@@ -750,6 +752,10 @@ def generate_proposal_clarification_drafts(settings: Settings, proposal_id: str,
             body = "Hello,\n\n" + intro + "\n\n" + "\n\n".join(lines) + \
                    "\n\nThank you for your help.\n\nKind regards,\nFreight AI Agent"
             subject = f"{'Follow-up: ' if has_previous_reply else ''}{title}: {subject_root}"
+            if message.gmail_thread_id and message.subject.strip():
+                subject = message.subject.strip()
+                if not subject.casefold().startswith("re:"):
+                    subject = "Re: " + subject
             _validate_content(recipient, "", subject, body)
             if active and active.status == "approved" and active.recipient == recipient and \
                     active.subject == subject and active.body == body:

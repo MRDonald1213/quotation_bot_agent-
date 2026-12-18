@@ -15,7 +15,7 @@ def test_grounded_conflicting_price_does_not_replace_existing_value():
                              value_as_extracted="100", source_filename="original.txt",
                              snippet="100 USD", validation_status=ValidationStatus.accepted)
     extraction = QuoteExtraction(base_price=Decimal("120"), field_evidence=[
-        {"field_name": "base_price", "snippet": "Price: 120 USD"}])
+        {'confidence': 0.95, "field_name": "base_price", "snippet": "Price: 120 USD"}])
     merged, evidence, gaps = _merge_reply(quote, extraction, item, [original])
     assert merged.base_price == Decimal("100")
     assert merged.version == 2
@@ -30,7 +30,7 @@ def test_grounded_missing_price_is_filled():
     item = IntakeItem(original_filename="reply.txt", stored_path="reply.txt",
                       content_sha256="b" * 64, raw_text="Price: 120 USD")
     extraction = QuoteExtraction(base_price=Decimal("120"), field_evidence=[
-        {"field_name": "base_price", "snippet": "Price: 120 USD"}])
+        {'confidence': 0.95, "field_name": "base_price", "snippet": "Price: 120 USD"}])
     merged, evidence, _ = _merge_reply(quote, extraction, item, [])
     assert merged.base_price == Decimal("120")
     assert evidence[0].validation_status == ValidationStatus.accepted

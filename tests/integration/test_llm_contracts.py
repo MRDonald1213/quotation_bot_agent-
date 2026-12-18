@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from freight_agent.domain.enums import (
@@ -77,6 +79,17 @@ WORDING_FALLBACK = {  # invalid wording → the service keeps its rule-template 
     "gaps": [], "clarification_questions": [], "comparison_readiness": "not_ready", "summary": "",
 }
 
+
+@pytest.fixture(autouse=True)
+def quote_evaluation_date(monkeypatch):
+    """Evaluate the recorded November 2026 quote while its stated validity is active."""
+    class FixtureDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 1)
+
+    for module in ("validation", "gap_analysis", "comparison"):
+        monkeypatch.setattr(f"freight_agent.services.{module}.date", FixtureDate)
 
 
 def _setup(settings, fake_llm, file, classify_payload=CLASSIFY_OK, extract_payload=EXTRACT_A):

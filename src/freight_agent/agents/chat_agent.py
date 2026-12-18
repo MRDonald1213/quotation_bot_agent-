@@ -27,7 +27,10 @@ _BANNED = re.compile(r"<|>|\*|#[a-z]|\n")
 
 
 def build_chat_agent(settings: Settings) -> Agent:
-    return make_agent(settings, ChatReply, prompts.CHAT_SYSTEM, "quotation_chat_wording")
+    interactive = settings.model_copy(update={
+        "llm_timeout_seconds": min(settings.llm_timeout_seconds, 12), "llm_max_retries": 0,
+    })
+    return make_agent(interactive, ChatReply, prompts.CHAT_SYSTEM, "quotation_chat_wording")
 
 
 def tokens(text: str) -> set[str]:
