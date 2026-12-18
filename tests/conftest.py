@@ -35,7 +35,7 @@ def settings(tmp_path: Path, monkeypatch, empty_supplier_master: Path) -> Settin
         monkeypatch.delenv(key, raising=False)
     s = Settings(
         _env_file=None,
-        demo_login_enabled=False, gmail_background_enabled=False,
+        demo_login_enabled=False, legacy_auth_required=False, gmail_background_enabled=False,
         ollama_base_url="http://localhost:11434/v1",
         ollama_model="fake-model",
         database_url=f"sqlite:///{tmp_path / 'test.db'}",

@@ -8,7 +8,8 @@ from ..domain.exceptions import DocumentParsingError
 MAX_PAGES = 50
 MAX_SHEETS = 20
 
-SUPPORTED_EXTENSIONS = {".txt", ".eml", ".pdf", ".xlsx", ".xls", ".docx", ".doc", ".csv", ".odt", ".rtf", ".pages"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".tif", ".tiff"}
+SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | {".txt", ".eml", ".pdf", ".xlsx", ".xls", ".docx", ".doc", ".csv", ".odt", ".rtf", ".pages"}
 
 
 @dataclass
@@ -28,6 +29,9 @@ def parse_file(path: Path) -> ParseResult:
         raise DocumentParsingError(
             f"unsupported file type {ext!r}; supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         )
+    if ext in IMAGE_EXTENSIONS:
+        from .image_parser import parse_image
+        return parse_image(path)
     if ext == ".txt":
         from .text_parser import parse_text
         return parse_text(path)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from uuid import UUID
 
 from ..config import Settings
 from ..agents import prompts
@@ -21,7 +20,6 @@ from ..domain.models import (
     ProcessingSummary,
     Quotation,
 )
-from ..db.repositories import Repos
 from .classification import classify_intake, truncate_for_llm
 from .common import with_session
 from .gap_analysis import (
@@ -325,7 +323,7 @@ def extract_and_store_quote(settings: Settings, intake_id: str, dry_run: bool = 
             from .clarification import generate_clarification_drafts
             try:
                 drafts = generate_clarification_drafts(settings, str(shipment_id))
-            except ModelUnavailableError as exc:
+            except ModelUnavailableError:
                 notes.append(
                     f"Quotation {quote.id} was saved. Clarification wording could not be generated; "
                     f"retry it later for shipment {shipment.reference}."

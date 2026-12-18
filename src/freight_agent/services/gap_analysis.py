@@ -12,7 +12,6 @@ from ..domain.enums import (
 )
 from ..domain.models import (
     ClarificationQuestion,
-    Gap,
     GapAnalysisResult,
     GapItem,
     Quotation,

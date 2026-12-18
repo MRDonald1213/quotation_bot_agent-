@@ -42,3 +42,22 @@ def test_sha256_stable(tmp_path: Path):
     p = tmp_path / "a.txt"
     p.write_text("same content")
     assert sha256_file(p) == sha256_file(p)
+
+
+def test_gmail_photo_without_subject_is_read_locally(tmp_path, monkeypatch):
+    from freight_agent.services.gmail_sync import _attachment_parts, _classify_supplier_message
+    from freight_agent.parsers import image_parser
+    from types import SimpleNamespace
+
+    parts = _attachment_parts({"parts": [{"mimeType":"image/jpeg", "body":{"data":"AQ=="}}]})
+    assert parts[0]["filename"] == "Photo.jpg"
+    assert _classify_supplier_message("", "", ["Freight Agent.jpeg"])[0] == "UNCERTAIN"
+    assert _classify_supplier_message("", "", [parts[0]["filename"]])[0] == "UNCERTAIN"
+    image = tmp_path / "Photo.jpg"
+    image.write_bytes(b"image")
+    monkeypatch.setattr(image_parser.shutil, "which", lambda cmd: cmd)
+    monkeypatch.setattr(image_parser.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0, stdout="Quoted Price  450 EUR"))
+    assert parse_file(image).text == "Quoted Price  450 EUR"
+    monkeypatch.setattr(image_parser.shutil, "which", lambda cmd: None)
+    with pytest.raises(DocumentParsingError):
+        parse_file(image)

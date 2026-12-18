@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import csv
 import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ..config import Settings
 from ..domain.enums import ComparisonStatus, GapSeverity, GapStatus
@@ -71,22 +73,46 @@ def _master_confirmed_total(quote: dict) -> Decimal | None:
 
 
 def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None = None,
-                                   quotation_ids: set[str] | None = None, *, include_ready: bool = False) -> dict:
+                                   quotation_ids: set[str] | None = None, *, include_ready: bool = False, historical: bool = False) -> dict:
     """Compare quote rows from the single supplier master only on identical terms."""
     supplier_master_file = settings.project_supplier_master_csv_path
     if not supplier_master_file.is_file():
         return {"quotes": [], "groups": [], "data_note": "Supplier_Master_Database.csv is missing."}
     with supplier_master_file.open("r", encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
+    archived_ids = set()
     stages = {}
+    request_by_quote = {}
+    replies = {}
+    if settings.company_scope:
+        from sqlalchemy import select
+        from ..db.engine import get_session
+        from ..db.models import DestinationProposalRow, IntakeItemRow
+        with get_session(settings) as session:
+            from .comparison_followup import reply_index
+            reply_by_proposal = reply_index(session)
+            rows_by_request = session.execute(
+                select(DestinationProposalRow, IntakeItemRow.shipment_id)
+                .join(IntakeItemRow, IntakeItemRow.id == DestinationProposalRow.intake_id)
+                .order_by(*DestinationProposalRow.newest_first()))
+            for proposal, request_id in rows_by_request:
+                identifier = json.loads(proposal.result_json).get("values", {}).get("Quotation_ID")
+                if identifier:
+                    request_by_quote.setdefault(identifier, request_id)
+                    if proposal.id in reply_by_proposal:
+                        replies.setdefault(identifier,reply_by_proposal[proposal.id])
     if include_ready:
         from sqlalchemy import select
         from ..db.engine import get_session
         from ..db.models import DestinationProposalRow, SupplierDatabaseRow
 
+        from .company_requirements import active_requirements
+        requirements_version, _ = active_requirements(settings)
         imported = {row.get("Quotation_ID") for row in rows}
         seen = set()
         with get_session(settings) as session:
+            from .comparison_decisions import archived_offer_ids
+            archived_ids = archived_offer_ids(session)
             proposals = session.execute(select(DestinationProposalRow, SupplierDatabaseRow)
                 .join(SupplierDatabaseRow, DestinationProposalRow.database_id == SupplierDatabaseRow.id)
                 .order_by(*DestinationProposalRow.newest_first()))
@@ -99,12 +125,17 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
                 seen.add(key)
                 if proposal.status not in {"ready_for_approval", "approved"} or proposal.schema_json != database.schema_json:
                     continue
-                values = json.loads(proposal.result_json).get("values", {})
+                result = json.loads(proposal.result_json)
+                if result.get("requirements_version", "") != requirements_version:
+                    continue
+                values = result.get("values", {})
                 identifier = values.get("Quotation_ID")
                 if identifier and identifier not in imported and identifier not in stages:
                     rows.append(values)
                     stages[identifier] = proposal.status
     quotes = []
+    today = datetime.now(ZoneInfo(settings.app_timezone)).date() if settings.company_scope else date.today()
+    labels_by_route = {}
     by_comparison_key: dict[tuple[str, ...], list[dict]] = {}
     required_for_comparison = ("Origin_City", "Origin_Country", "Destination_City", "Destination_Country",
                                "Transport_Mode", "Cargo_Type", "Currency", "Pricing_Basis", "Fuel_Type",
@@ -196,6 +227,8 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
             "Service_Type": str(raw.get("Service_Type") or "").strip(),
             "Record_Data_Status": str(raw.get("Record_Data_Status") or "Unverified quotation record"),
             "Data_Source": str(raw.get("Data_Source") or ""),
+            "supplier_verification": str(raw.get("Data_Status") or "Unverified") if settings.company_scope else None,
+            "request_id": request_by_quote.get(raw.get("Quotation_ID")),
             "field_status": field_status,
             "evidence": evidence,
             "comparison_group": None,
@@ -206,10 +239,20 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
             valid_date = date.fromisoformat(valid_until[:10]) if valid_until else None
         except ValueError:
             valid_date = None
+        try:
+            valid_from = date.fromisoformat(quote["Quotation_Valid_From"][:10]) if quote["Quotation_Valid_From"] else None
+        except ValueError:
+            valid_from = None
+        evaluation = today
+        if historical:
+            try:
+                evaluation = date.fromisoformat(quote["Quotation_Received_Date"][:10])
+            except ValueError:
+                continue
         quote["availability_status"] = (
-            "expired" if valid_date and valid_date < date.today()
-            else "active" if valid_date
-            else "unknown"
+            "expired" if valid_date and valid_date < evaluation else
+            "upcoming" if settings.company_scope and valid_from and valid_from > evaluation else
+            "active" if valid_date else "unknown"
         )
         price = None
         try:
@@ -252,12 +295,37 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
         equipment_is_grounded = any(
             quote["field_status"][field]["status"] in demo_statuses and quote[field]
             for field in ("Equipment_Type", "Container_Type"))
-        if key_is_grounded and optional_details_grounded and equipment and equipment_is_grounded \
-                and quote["availability_status"] == "active":
-            by_comparison_key.setdefault(("demo" if is_demo else "supplier", *key_values), []).append(quote)
+        blockers = []
+        if settings.company_scope:
+            if quote["review_stage"] != "imported":
+                blockers.append("import")
+            elif not quote["request_id"]:
+                blockers.append("request")
+        if quote["availability_status"] != "active":
+            blockers.append("validity")
+        if not (key_is_grounded and optional_details_grounded and equipment and equipment_is_grounded):
+            blockers.append("evidence")
+        quote["ranking_blockers"] = blockers
+        route = tuple(key_values[:4])
+        labels_by_route.setdefault(route, []).append((quote, dict(zip(key_fields, key_values))))
+        if not blockers:
+            by_comparison_key.setdefault((evaluation if historical else None, "demo" if is_demo else "supplier", quote["request_id"] or "", *key_values), []).append(quote)
+
+    # Explain differences even before a request has been assigned. Never merge lanes.
+    dimensions = {
+        "service": ("Transport_Mode", "Service_Type"),
+        "cargo": ("Cargo_Type", "Cargo_Weight", "Cargo_Volume"),
+        "equipment": ("Equipment_Type", "Container_Type"),
+        "terms": ("Fuel_Type", "Currency", "Pricing_Basis", "Origin_Port", "Destination_Port"),
+    }
+    for lane in labels_by_route.values():
+        differences = [name for name, fields in dimensions.items()
+                       if len({tuple(values[field] for field in fields) for _, values in lane}) > 1]
+        for quote, _ in lane:
+            quote["lane_differences"] = differences
 
     groups = []
-    for index, (key, group_quotes) in enumerate(by_comparison_key.items(), start=1):
+    for index, group_quotes in enumerate(by_comparison_key.values(), start=1):
         if len(group_quotes) < 2:
             continue
         comparable_prices = [quote for quote in group_quotes if quote["_price"] is not None and
@@ -265,11 +333,20 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
         lowest = min(comparable_prices, key=lambda quote: quote["_price"]) if comparable_prices else None
         complete = [quote for quote in group_quotes if quote["confirmed_total"] is not None]
         lowest_total = min(complete, key=lambda quote: Decimal(quote["confirmed_total"])) if complete else None
+        recommendation_pool = complete
+        if settings.company_scope:
+            recommendation_pool = [quote for quote in complete
+                                   if quote["review_stage"] == "imported"
+                                   and quote["supplier_verification"].casefold() in {"approved", "preferred"}]
         recommended = None
-        if lowest_total and len(complete) >= 2:
-            minimum = Decimal(lowest_total["confirmed_total"])
-            if sum(Decimal(quote["confirmed_total"]) == minimum for quote in complete) == 1:
-                recommended = lowest_total["Quotation_ID"]
+        if len(recommendation_pool) >= 2:
+            minimum = min(Decimal(quote["confirmed_total"]) for quote in recommendation_pool)
+            leaders = [quote for quote in recommendation_pool if Decimal(quote["confirmed_total"]) == minimum]
+            if len(leaders) == 1:
+                recommended = leaders[0]["Quotation_ID"]
+        for quote in group_quotes:
+            if not recommended:
+                quote["ranking_blockers"].append("tie" if len(recommendation_pool) >= 2 else "pool")
         with_transit = [quote for quote in group_quotes if quote["_transit"] is not None and any(
             quote["field_status"][field]["status"] in demo_statuses
             for field in ("Transit_Time_Min_Days", "Delivery_Time", "Transit_Time_Max_Days"))]
@@ -298,8 +375,13 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
         group_id = f"master-compare-{index}"
         for quote in group_quotes:
             quote["comparison_group"] = group_id
+        revision = sha256(json.dumps(
+            sorted(({key: value for key, value in quote.items() if key not in {"comparison_group", "lane_differences", "ranking_blockers"}}
+                    for quote in group_quotes), key=lambda quote: quote["Quotation_ID"]), sort_keys=True, default=str,
+        ).encode()).hexdigest()
         groups.append({
             "id": group_id,
+            "revision": revision,
             "route": f"{group_quotes[0]['Origin_City']} → {group_quotes[0]['Destination_City']}",
             "transport_mode": group_quotes[0]["Transport_Mode"],
             "cargo_type": group_quotes[0]["Cargo_Type"],
@@ -320,13 +402,32 @@ def compare_supplier_master_quotes(settings: Settings, arrival_date: date | None
             "fewest_additional_charge_count": fewest_count,
             "additional_charge_counts": {quote["Quotation_ID"]: documented_charge_counts.get(quote["Quotation_ID"])
                 for quote in group_quotes},
-            "quotes": [{key: value for key, value in quote.items() if not key.startswith("_")}
+            "quotes": [{**{key: value for key, value in quote.items() if not key.startswith("_") and key not in {"lane_differences", "ranking_blockers"}},
+                        "supplier_reply": replies.get(quote["Quotation_ID"])}
                        for quote in group_quotes],
         })
+    for group in groups:
+        for member in group["quotes"]:
+            member["not_selected"] = member["Quotation_ID"] in archived_ids
     for quote in quotes:
+        quote["not_selected"] = quote["Quotation_ID"] in archived_ids
+        if not quote.get("comparison_group") or quote["ranking_blockers"]:
+            reasons = quote["ranking_blockers"]
+            if not reasons:
+                reasons.append("single" if len(quotes) == 1 else "pair")
+            if not any(code in reasons for code in ("tie", "pool")):
+                reasons.extend(quote["lane_differences"])
+            if quote["confirmed_total"] is None:
+                reply = replies.get(quote["Quotation_ID"]) or {}
+                reasons.append("review_total" if reply.get("shipment_total") else "cost")
+            if settings.company_scope and quote["supplier_verification"].casefold() not in {"approved", "preferred"}:
+                reasons.append("supplier")
+        quote.pop("lane_differences")
+        quote["supplier_reply"] = replies.get(quote["Quotation_ID"])
         quote.pop("_price", None)
         quote.pop("_transit", None)
-    return {"quotes": quotes, "groups": groups,
+    from .ranking_notes import notes_for
+    return {"quotes": quotes, "groups": groups, "ranking_notes": notes_for(quotes),
             "data_note": "Prices are compared only when route, mode, cargo, fuel, equipment, currency, and pricing basis match."}
 
 

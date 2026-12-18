@@ -172,7 +172,7 @@ def test_status_reports_local_model_and_schema_without_calling_it(client: TestCl
     payload = client.get("/api/status").json()
     assert payload["backend"] == "ok"
     assert payload["database"]["initialized"] is True
-    assert payload["database"]["schema_version"] == 16
+    assert payload["database"]["schema_version"] == 17
     assert payload["ollama"]["model"] == "fake-model"
     assert set(payload["parsers"]) == {"pdf", "docx", "xlsx"}
     assert ".eml" in payload["limits"]["supported_extensions"]
@@ -683,17 +683,19 @@ def test_static_app_shell_is_served(client: TestClient) -> None:
     assert client.get("/static/../secret.env").status_code in (400, 404)
 
 
-def test_overview_welcome_and_login_are_public_but_workspace_requires_a_session(settings) -> None:
+def test_home_opens_welcome_and_workspace_requires_a_session(settings) -> None:
     configured = settings.model_copy(update={"demo_login_enabled": True})
     with TestClient(create_app(configured)) as client:
-        overview = client.get("/")
-        assert overview.status_code == 200
-        assert 'href="/welcome"' in overview.text and "Try it" in overview.text
+        home = client.get("/", follow_redirects=False)
+        assert home.status_code == 303
+        assert home.headers["location"] == "/welcome"
+        assert client.get("/static/overview.html").status_code == 404
         welcome = client.get("/welcome")
         assert welcome.status_code == 200
+        assert client.get("/").text == welcome.text
         assert 'id="how-it-works"' in welcome.text
         assert 'href="/login"' in welcome.text
-        assert 'id="login-form"' in client.get("/login").text
+        assert 'id="company-view"' in client.get("/login").text
         protected = client.get("/app", follow_redirects=False)
         assert protected.status_code == 303
         assert protected.headers["location"] == "/login"

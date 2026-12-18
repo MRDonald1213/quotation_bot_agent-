@@ -19,7 +19,7 @@ from ..domain.enums import (ClassificationStatus, DraftStatus, GapStatus,
 from ..domain.exceptions import NotFoundError, ValidationFailureError
 from ..domain.models import AuditEvent, FieldEvidence, IntakeItem, Quotation
 from .common import with_session
-from .quotation_naming import name_for_intake, name_for_quotation
+from .quotation_naming import names_for_intakes, name_for_quotation
 from .shipments import route_label
 
 INTAKE_PREVIEW_CHARS = 700
@@ -38,8 +38,10 @@ def clear_quotation_data(settings: Settings) -> dict[str, int]:
         SourceDocumentRow, ClarificationTurnRow, DestinationImportRow, SupplierDatabaseRow, DestinationProposalRow,
     )
 
+    from ..db.models import AssistantTurnRow
     deleted: dict[str, int] = {}
     models = (
+        AssistantTurnRow,
         DestinationProposalRow, DestinationImportRow, ClarificationTurnRow, SourceDocumentRow,
         SupplierEmailDraftRow, GmailSupplierReplyRow, QuotationRegisterRow,
         SupplierQuotationActionRow, GmailAttachmentRow, GmailMessageRow,
@@ -157,13 +159,17 @@ def build_review(settings: Settings) -> dict[str, Any]:
 
         # audit rows name an entity id; the page names the thing a person uploaded or approved
         names: dict[str, str] = {}
-        for item in intakes:
-            names[f"intake_item:{item.id}"] = name_for_intake(repos.session, str(item.id))
+        intake_names = names_for_intakes(repos.session, (str(item.id) for item in intakes))
+        names.update({f"intake_item:{key}": value for key, value in intake_names.items()})
         for shipment in shipments:
             names[f"shipment:{shipment.id}"] = shipment_label(shipment)
+        quote_names = {}
         for quote in quotations:
-            names[f"quotation:{quote.id}"] = (
-                f"{name_for_quotation(repos.session, str(quote.id))} v{quote.version}")
+            label = intake_names.get(str(quote.intake_item_id))
+            if not label or label == "Quotation":
+                label = name_for_quotation(repos.session, str(quote.id))
+            quote_names[str(quote.id)] = label
+            names[f"quotation:{quote.id}"] = f"{label} v{quote.version}"
 
         documents = []
         for item in intakes:
@@ -203,7 +209,7 @@ def build_review(settings: Settings) -> dict[str, Any]:
                             if e.validation_status != ValidationStatus.accepted]
                 quotes.append({
                     "id": str(quote.id),
-                    "name": name_for_quotation(repos.session, str(quote.id)),
+                    "name": quote_names[str(quote.id)],
                     "carrier": carriers.get(quote.carrier_id) or (quote.quote_reference or "unknown carrier"),
                     "quote_reference": quote.quote_reference,
                     "version": quote.version,
@@ -262,7 +268,7 @@ def build_review(settings: Settings) -> dict[str, Any]:
                     "id": str(d.id), "question_set_id": str(d.question_set_id), "subject": d.subject, "body": d.body,
                     "recipient": d.recipient, "status": str(d.status),
                     "quotation_id": str(d.quotation_id),
-                    "quotation_name": name_for_quotation(repos.session, str(d.quotation_id)),
+                    "quotation_name": quote_names.get(str(d.quotation_id), "Quotation"),
                     "missing_fields": [
                         {"field": g.field_name, "label": g.field_name.replace("_", " "),
                          "question": g.question_text, "severity": str(g.severity)}

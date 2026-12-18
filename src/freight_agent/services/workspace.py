@@ -18,9 +18,9 @@ from ..agents.prompts import wrap_untrusted
 from ..db.models import (ClarificationTurnRow, DestinationProposalRow, SourceDocumentRow,
                          SupplierDatabaseRow, SupplierEmailDraftRow,
                          SupplierQuotationActionRow, GmailMessageRow)
-from ..domain.enums import RejectReasonCode, ReviewStatus, ValidationStatus, GapStatus, ComparisonStatus
+from ..domain.enums import RejectReasonCode, ReviewStatus, ValidationStatus, GapStatus
 from ..domain.exceptions import ValidationFailureError, NotFoundError
-from ..domain.models import AuditEvent, QuoteExtraction, QuotationDetails, FieldEvidence, IntakeItem
+from ..domain.models import AuditEvent, QuoteExtraction, QuotationDetails, IntakeItem
 from .common import with_session
 from .validation import MATERIAL_FIELDS, snippet_grounded
 
@@ -73,7 +73,7 @@ def quotation_stage(repos: Repos, quote: Quotation, missing: list[str], conflict
         transport = repos.session.scalar(select(SupplierEmailDraftRow).where(SupplierEmailDraftRow.clarification_turn_id.in_(pending_turns)).order_by(SupplierEmailDraftRow.updated_at.desc()))
         if transport:
             if transport.status == "sent": return "Waiting for supplier"
-            if transport.status == "sending": return "Check email delivery"
+            if transport.status in {"sending", "pending_confirmation"}: return "Check email delivery"
             if transport.status == "approved": return "Draft ready to send"
         from ..db.models import ClarificationDraftRow
         if repos.session.scalar(select(ClarificationDraftRow.id).where(ClarificationDraftRow.id.in_(pending_turns), ClarificationDraftRow.status == "draft")):
@@ -95,7 +95,9 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                            "filled": len(REQUIRED) - len(missing), "required": len(REQUIRED),
                            "can_approve": quote.review_status == ReviewStatus.extracted and not (missing or conflicts or gaps or quote.disposition),
                            "can_import": quote.review_status == ReviewStatus.approved and not quote.disposition})
-        if include_intake and not archived:
+        if include_intake:
+            from .comparison_decisions import archived_offer_ids
+            alternatives = archived_offer_ids(repos.session)
             all_quotes = repos.list_quotations()
             consumed = {str(q.intake_item_id) for q in all_quotes}
             proposal_rows = repos.session.execute(
@@ -133,13 +135,20 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                              "Analysis complete" if item.processing_status == "processed" else "Received")
                     review_status = None
                 values = (result_data or {}).get("values", {})
-                schema = json.loads(proposal.schema_json) if proposal else []
+                not_selected = bool(proposal and proposal.status == "imported"
+                                    and values.get("Quotation_ID") in alternatives)
+                if archived != (not_selected or bool(proposal and proposal.status == "rejected")):
+                    continue
+                if not_selected:
+                    stage = "Not selected"
+                schema = (result_data or {}).get("requirements_schema") or (json.loads(proposal.schema_json) if proposal else [])
                 required_fields = [field for field in schema if field.get("required")]
                 missing = (result_data or {}).get("missing", [])
                 uncertain = (result_data or {}).get("uncertain", [])
-                field_statuses = (result_data or {}).get("field_status", {})
                 if proposal and proposal.status == "needs_information" and not missing and uncertain:
                     stage = "Resolve conflicts"
+                if (result_data or {}).get("supplier_match", {}).get("status") == "conflict" and proposal.status == "needs_information":
+                    stage = "Confirm supplier"
                 location = lambda city, country: ", ".join(
                     part for part in (str(values.get(city) or "").strip(),
                                       str(values.get(country) or "").strip()) if part)
@@ -151,7 +160,7 @@ def list_quotes(settings: Settings, archived: bool = False, include_intake: bool
                 )
                 result.append({"id": str(item.id), "record_type": "intake", "intake_item_id": str(item.id),
                     "proposal_id": proposal.id if proposal else None,
-                    "supplier": values.get("Supplier_Name"),
+                    "supplier": values.get("Supplier_Name"), "mode": values.get("Transport_Mode"),
                     "quote_reference": values.get("Quotation_Reference") or values.get("Quotation_ID") or item.subject or item.original_filename,
                     "origin": location("Origin_City", "Origin_Country") or values.get("Origin_Port"),
                     "destination": location("Destination_City", "Destination_Country") or values.get("Destination_Port"),
@@ -585,7 +594,7 @@ def prepare_draft(settings: Settings, quote_id: str, turn_id: str, recipient: st
             raise ValidationFailureError("Recipient must match the verified quotation sender")
         existing = repos.session.scalar(select(SupplierEmailDraftRow).where(SupplierEmailDraftRow.clarification_turn_id == turn_id))
         existing_id = existing.id if existing else None
-        if existing and existing.status in {"sending", "sent"}:
+        if existing and existing.status in {"sending", "sent", "pending_confirmation"}:
             raise ValidationFailureError("This clarification has already been sent or is awaiting delivery confirmation")
         account_id = account.id
     if existing_id:
@@ -691,7 +700,7 @@ def save_local_draft(settings: Settings, quote_id: str, turn_id: str, recipient:
         draft.approved_at = None
         draft.updated_at = datetime.now(timezone.utc).isoformat()
         transport = repos.session.scalar(select(SupplierEmailDraftRow).where(SupplierEmailDraftRow.clarification_turn_id == turn_id))
-        if transport and transport.status in {"sent", "sending"}:
+        if transport and transport.status in {"sent", "sending", "pending_confirmation"}:
             raise ValidationFailureError("Sent or pending-delivery drafts cannot be edited")
         if transport:
             transport.status = "draft"

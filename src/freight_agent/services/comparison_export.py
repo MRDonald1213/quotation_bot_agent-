@@ -101,6 +101,11 @@ def export_comparison(report: dict, arrival_date: date) -> bytes:
             for column, quote in enumerate(quotes, 3):
                 if quote["Quotation_ID"] in best:
                     summary.cell(row, column).fill = PatternFill("solid", fgColor="E7F7EE")
+    _write_row(summary, 24, ["Confirmed charges above freight"])
+    for column in range(3, 3 + len(quotes)):
+        letter = get_column_letter(column)
+        cell = summary.cell(24, column, f'=IF(COUNT({letter}16,{letter}19)=2,{letter}19-{letter}16,"Unconfirmed")')
+        cell.number_format = _MONEY_FORMAT
     summary.freeze_panes = "C10"
 
     prices = _sheet(workbook, "Price Breakdown", "Quoted rates and documented charges")
@@ -134,6 +139,11 @@ def export_comparison(report: dict, arrival_date: date) -> bytes:
         _write_row(detail, row, [_typed_value(key, quote.get(key)) for key in fields])
     detail.freeze_panes = "B6"
 
+    if report.get("brand"):
+        for sheet in workbook.worksheets:
+            _write_row(sheet, 3, [report["brand"]])
+    for sheet, header in ((prices, 5), (detail, 5), (advice, 7)):
+        sheet.auto_filter.ref = f"B{header}:{get_column_letter(sheet.max_column)}{sheet.max_row}"
     for sheet in workbook.worksheets:
         for column in range(2, sheet.max_column + 1):
             widths = (max(map(len, str(sheet.cell(row, column).value or "").splitlines()), default=0)

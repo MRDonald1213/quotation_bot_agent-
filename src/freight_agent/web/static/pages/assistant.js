@@ -8,43 +8,66 @@ document.getElementById('open-assistant').onclick = async () => {
   panel.id='assistant-drawer';
   panel.className='modal modal-end assistant-dialog';
   panel.setAttribute('role','dialog'); panel.setAttribute('aria-modal','true'); panel.setAttribute('aria-labelledby','assistant-title');
+  const t = key=>FreightLocale.text(key);
+  const glyphs={
+    sparkle:'M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 1Q19 5 23 6Q19 7 19 11Q18 7 14 6Q18 5 19 1Z',
+    pulse:'M2 12h5l3-8 4 16 3-8h5',close:'M6 6l12 12M18 6L6 18',
+    compare:'M3 7h17l-4-4M21 17H4l4 4',
+    price:'M14 2H5v20h14V7l-5-5v5h5M14.5 11H11a1.5 1.5 0 0 0 0 3h2a1.5 1.5 0 0 1 0 3H9.5M12 9.5V11m0 6v1.5',
+    search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6M10 6v4m0 3v.1',
+    snow:'M12 2v20M9 4l3 3 3-3M9 20l3-3 3 3M3 7l18 10M3 17L21 7M3 10l4-1-1-4M18 19l-1-4 4-1M3 14l4 1-1 4M18 5l-1 4 4 1',
+    route:'M3 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0M5 17V9a4 4 0 1 1 8 0v5a4 4 0 0 0 8 0V4m-3 3 3-3 2 3',
+    mic:'M7 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM3 11a7 7 0 0 0 14 0M10 18v4m-4 0h8M19 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1z',
+    stop:'M6 6h12v12H6z',send:'M22 2 9 15M22 2l-8 20-5-7-7-5z'
+  };
+  const icon=(key,size=17)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${glyphs[key]}"/></svg>`;
   panel.innerHTML = `
     <div class="modal-box assistant-panel">
       <header class="agent-drawer-header">
+        <div class="agent-grip" aria-hidden="true"></div>
+        <div class="agent-mark">${icon('sparkle',23)}</div>
         <div class="agent-title">
-          <span class="agent-mark" aria-hidden="true">✦</span>
-          <div>
+          <div class="agent-heading">
             <h2 id="assistant-title">Freight AI Assistant</h2>
-            <p class="meta">Quotations, suppliers and source evidence</p>
+            <span id="agent-connection" class="badge" role="status">${icon('pulse',14)}<span></span></span>
           </div>
+          <p>Quotations, suppliers and source evidence</p>
         </div>
-        <button class="btn btn-ghost btn-circle" type="button" id="close-assistant" aria-label="Close Freight AI Assistant" data-reviewer-allowed>×</button>
+        <button type="button" class="btn btn-ghost btn-circle" id="close-assistant" aria-label="Close Freight AI Assistant" data-reviewer-allowed>${icon('close',18)}</button>
       </header>
-
-      <div class="agent-context">
-        <label for="assistant-context">Ask about</label>
-        <select class="select" id="assistant-context"><option value="intelligence">Supplier directory</option></select>
-      </div>
 
       <div role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text" tabindex="0" id="assistant-log" class="agent-conversation">
         <div class="assistant-suggestions" aria-label="Suggested questions">
-          <button class="btn btn-outline" type="button" data-question="Show payment terms">Show payment terms</button>
-          <button class="btn btn-outline" type="button" data-question="Compare matching suppliers">Compare matching suppliers</button>
-          <button class="btn btn-outline" type="button" data-question="Find missing supplier information">Find missing information</button>
-          <button class="btn btn-outline" type="button" data-question="Find suppliers operating between Shenzhen and Hamburg">Shenzhen → Hamburg suppliers</button>
-          <button class="btn btn-outline" type="button" data-question="Which suppliers offer refrigerated transport?">Refrigerated services</button>
         </div>
       </div>
 
       <form id="assistant-form" class="agent-composer" data-reviewer-allowed>
-        <label for="assistant-question">Your question</label>
-        <textarea class="textarea" id="assistant-question" required rows="2" placeholder="Ask about a quotation or supplier…"></textarea>
+        <div class="agent-question-head"><label for="assistant-question">Your question</label>
+          <button type="button" id="clear-history" class="btn btn-ghost btn-xs" hidden>Clear history</button></div>
+        <div class="agent-input">
+          <textarea class="textarea" id="assistant-question" maxlength="1800" required rows="2" placeholder="Ask about a quotation or supplier…"></textarea>
+          <button type="button" class="btn btn-ghost btn-circle" id="voice" data-reviewer-allowed aria-pressed="false" aria-label="Dictate">${icon('mic',19)}</button>
+        </div>
+        <small id="voice-status" role="status"></small>
         <div class="agent-composer-footer">
-          <a class="link link-accent" href="#/comparison">Open Comparison</a>
-          <button class="btn btn-primary" type="submit" data-reviewer-allowed><span class="loading loading-spinner loading-xs" hidden></span><span>Ask assistant</span></button>
+          <a class="link" href="#/comparison">${icon('compare')}<span>Open Comparison</span></a>
+          <button class="btn btn-primary" type="submit" data-reviewer-allowed><span class="loading loading-spinner loading-xs" hidden></span>${icon('send')}<span>Ask assistant</span></button>
         </div>
       </form>
     </div>`;
+  const connection=panel.querySelector('#agent-connection');
+  const setConnection=state=>{
+    connection.dataset.state=state;
+    connection.querySelector('span').textContent=t(state);
+    connection.title=t('Workspace connection');
+  };
+  setConnection('Connecting…');
+  window.addEventListener('offline',()=>setConnection('Offline'));
+  window.addEventListener('online',()=>{if(panel.open)void loadContexts();});
+  const grip=panel.querySelector('.agent-grip');
+  let startY;
+  grip.onpointerdown=event=>{startY=event.clientY;grip.setPointerCapture(event.pointerId);};
+  grip.onpointerup=event=>{if(event.clientY-startY>60)panel.close();};
   document.body.append(panel);
   panel.showModal();
 
@@ -56,37 +79,119 @@ document.getElementById('open-assistant').onclick = async () => {
   panel.addEventListener('assistant-open', () => {
     if (!panel.open) panel.showModal();
     toggle.setAttribute('aria-expanded','true');
-    panel.querySelector('#assistant-context').focus();
+    input.focus();void loadContexts();
   });
   panel.addEventListener('click', event => {
     if (event.target === panel) close();
   });
   panel.querySelector('#close-assistant').onclick = close;
   const log=panel.querySelector('#assistant-log');
-  const addMessage=(role,text,content=null)=>{const user=role==='user';const row=document.createElement('div');row.className=`chat agent-message-enter ${user?'chat-end user-message':'chat-start agent-message'}`;const header=document.createElement('div');header.className='chat-header';header.textContent=user?'You':'Freight AI';const bubble=document.createElement('div');bubble.className=`chat-bubble ${user?'chat-bubble-neutral user-bubble':'chat-bubble-primary agent-bubble'}`;bubble.textContent=text;row.append(header,bubble);if(content)row.append(content);log.append(row);log.scrollTop=log.scrollHeight;return {row,bubble};};
+  const addMessage=(role,text,content=null)=>{const user=role==='user';const row=document.createElement('div');row.className=`chat agent-message-enter ${user?'chat-end user-message':'chat-start agent-message'}`;const header=document.createElement('div');header.className='chat-header';if(!user)header.innerHTML=icon('sparkle',14);header.append(user?t('You'):'Freight AI');const bubble=document.createElement('div');bubble.className=`chat-bubble ${user?'chat-bubble-neutral user-bubble':'chat-bubble-primary agent-bubble'}`;bubble.textContent=text;row.append(header,bubble);if(content)row.append(content);log.append(row);log.scrollTop=log.scrollHeight;return {row,bubble};};
   const suggestions = log.querySelector('.assistant-suggestions');
   const greeting = addMessage('assistant', 'Choose a starting question or ask about a quotation, supplier, or shipment.');
+  greeting.bubble.classList.add('agent-welcome');
+  greeting.bubble.insertAdjacentHTML('afterbegin',icon('sparkle',19));
   greeting.row.after(suggestions);
   log.scrollTop = 0;
-  const context=panel.querySelector('#assistant-context');
-  const loadContexts = async () => {
-    const [shipments, databases, quotes] = await Promise.allSettled([
-      request('/api/shipments'), request('/api/supplier-databases'),
-      request('/api/workspace/quotes?include_intake=true'),
-    ]);
-    const options = result => result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : [];
-    const selected = context.value;
-    context.innerHTML = '<option value="intelligence">Supplier directory</option>' +
-      `<optgroup label="Quotations">${options(quotes).filter(q=>q.proposal_id||q.record_type!=='intake').map(q=>
-        `<option value="${q.proposal_id?'proposal':'quotation'}:${e(q.proposal_id||q.id)}">${e(q.supplier||'Quotation')} · ${e(q.quote_reference||'Reference unavailable')}</option>`).join('')}</optgroup>
-      <optgroup label="Shipment comparisons">${options(shipments).map(s=>`<option value="shipment:${e(s.id)}">${e(s.label||s.route||s.reference)}</option>`).join('')}</optgroup>
-      <optgroup label="Supplier Master">${options(databases).map(d=>`<option value="database:${e(d.id)}">${e(d.name)}</option>`).join('')}</optgroup>`;
-    context.value = selected;
+  const clearHistory=panel.querySelector('#clear-history');
+  let turns=[],restored=false;
+  const languages=['en','ru','az'];
+  const local=(en,ru,az)=>[en,ru,az][Math.max(0,languages.indexOf(document.documentElement.lang))];
+  clearHistory.textContent=local('Clear history','Очистить историю','Tarixçəni sil');
+  clearHistory.onclick=async()=>{
+    if(busy||!confirm(local('Delete this chat and reset suggestions?','Удалить переписку и сбросить подсказки?','Söhbəti silib təklifləri sıfırlamaq istəyirsiniz?')))return;
+    try{
+      await request('/api/assistant/clear',{});
+      turns=[];
+      log.replaceChildren(greeting.row,suggestions);
+      await loadContexts();
+    }catch{addMessage('assistant',local('Could not clear history.','Не удалось очистить историю.','Tarixçə silinmədi.'));}
   };
-  const addFollowups=(parent,question,kind)=>{const lower=question.toLowerCase();const suggestions=kind==='intelligence'||kind==='database'?lower.includes('compare')?['Show payment terms','Find missing supplier information']:['Compare matching suppliers','Show payment terms','Find missing supplier information']:lower.includes('payment')?['Show missing quotation details','Compare this supplier with another quotation']:lower.includes('compare')?['Show the price evidence','Which quote has the shorter transit time?']:['Show payment terms','Compare this quotation','Find matching suppliers'];const bar=document.createElement('div');bar.className='assistant-suggestions';for(const item of suggestions){const b=document.createElement('button');b.type='button';b.className='btn btn-outline btn-xs';b.textContent=item;b.dataset.question=item;bar.append(b);}parent.append(bar);};
-  const renderCompare=(result,shipmentId,question)=>{const box=document.createElement('div');box.className='assistant-answer-structured';const lead=document.createElement('p');lead.textContent=result.explanation||result.answer||'Comparison results';box.append(lead);if(result.rows?.length){const wrap=document.createElement('div');wrap.className='table-scroll';const table=document.createElement('table');table.className='table table-sm';table.innerHTML='<thead><tr><th>Quotation</th><th>Comparable total</th><th>Transit</th><th>Status</th></tr></thead>';const body=document.createElement('tbody');for(const r of result.rows){const tr=document.createElement('tr');if(result.selected_ids?.includes(r.quotation_id))tr.className='assistant-comparison-selected';const name=document.createElement('td'),link=document.createElement('a');link.href=`#/quotations/${encodeURIComponent(r.quotation_id)}`;link.textContent=r.carrier_name||r.quote_reference||'Quotation';name.append(link);const price=document.createElement('td');price.textContent=r.converted_subtotal==null?'Not comparable':`${r.converted_subtotal} ${result.currency||''} / ${r.pricing_unit||'basis unavailable'}`;const transit=document.createElement('td');transit.textContent=r.transit_time||'Not stated';const reason=document.createElement('td');reason.textContent=(r.exclusions||[]).join('; ')||'Comparable';tr.append(name,price,transit,reason);body.append(tr);}table.append(body);wrap.append(table);box.append(wrap);}const explore=document.createElement('a');explore.className='btn btn-sm btn-outline';explore.href=`#/comparison?shipment=${encodeURIComponent(shipmentId)}&question=${encodeURIComponent(question)}`;explore.textContent='Open full comparison';box.append(explore);return box;};
-  const fieldIntent=question=>{const q=question.toLowerCase();if(/payment|credit|prepay|net \d/.test(q))return ['payment_terms','Payment terms'];if(/contact|email|phone|telephone/.test(q))return ['contact_email','Supplier contact'];if(/transit|delivery time|how long|fast/.test(q))return ['transit_days_max','Transit time'];if(/fuel|bunker/.test(q))return ['fuel_type','Fuel and surcharges'];if(/valid|expiry|expire/.test(q))return ['valid_until','Quotation validity'];if(/included|exclude|surcharge|additional charge/.test(q))return ['included_services','Included and excluded services'];if(/insurance/.test(q))return ['insurance_included','Cargo insurance'];if(/customs/.test(q))return ['customs_included','Customs service'];if(/origin|destination|route|lane/.test(q))return ['origin','Freight route'];if(/missing|not stated|unknown/.test(q))return ['missing','Missing information'];return null;};
-  const answerQuotation=async(id,question)=>{const data=await request(`/api/workspace/quotes/${encodeURIComponent(id)}`);const ask=fieldIntent(question);if(ask?.[0]==='missing'){const gaps=[...data.missing,...data.conflicts].map(f=>data.fields.find(x=>x.field===f)).filter(Boolean);const content=document.createElement('div');content.className='assistant-answer-structured';const text=document.createElement('p');text.textContent=gaps.length?`The quotation has ${gaps.length} missing or unverified required detail(s): ${gaps.map(f=>f.field.replaceAll('_',' ')).join(', ')}.`:'No required fields are currently marked missing or conflicting.';content.append(text);location.hash=`#/quotations/${encodeURIComponent(id)}?highlight=missing`;return {text:`Reviewing ${data.supplier||'this quotation'}: ${text.text}`,content,html:`<p>${e(text.text)}</p>`};}const name=ask?.[0]||null;let field=name?data.fields.find(f=>f.field===name):null;if(name==='contact_email'&&!field?.value)field=data.fields.find(f=>f.field==='contact_phone');if(name==='transit_days_max'&&!field?.value)field=data.fields.find(f=>f.field==='transit_days_min');const content=document.createElement('div');content.className='assistant-answer-structured';if(field){const card=document.createElement('div');card.className='assistant-evidence';const value=field.value==null?'Not identified in the quotation':field.value;card.textContent=`${ask?.[1]||field.field.replaceAll('_',' ')}: ${value} · ${field.status}.`;const evidence=field.evidence?.[0];if(evidence){const source=document.createElement('blockquote');source.textContent=`“${evidence.snippet}” — ${evidence.source_filename}${evidence.page_or_sheet?`, ${evidence.page_or_sheet}`:''}`;card.append(source);}content.append(card);const link=document.createElement('a');link.className='btn btn-sm btn-outline assistant-source-link';link.href=`#/quotations/${encodeURIComponent(id)}?highlight=${encodeURIComponent(field.field)}`;link.textContent='Show this field in quotation details';content.append(link);location.hash=link.hash;return {text:`${data.supplier||'Quotation'} · ${card.textContent}`,content,html:`<div class="assistant-evidence">${e(card.textContent)}</div><a class="assistant-source-link" href="${e(link.href)}">Show this field in quotation details</a>`};}const text=`I could not find a dedicated extracted ${ask?.[1]?.toLowerCase()||'field'} in this quotation. I’ll open the quotation overview so you can inspect its extracted information and source evidence.`;const link=document.createElement('a');link.className='btn btn-sm btn-outline assistant-source-link';link.href=`#/quotations/${encodeURIComponent(id)}?highlight=additional_conditions`;link.textContent='Open quotation overview';content.append(link);location.hash=link.hash;return {text,content,html:`<a class="assistant-source-link" href="${e(link.href)}">Open quotation overview</a>`};};
+  let quotes=[],shipments=[],questions=[],generation=0;
+  const quoteContext=q=>(q.proposal_id?'proposal:':'quotation:')+(q.proposal_id||q.id);
+  const current=()=>location.hash.split('?')[0].split('/').pop();
+  const norm=value=>String(value||'').trim().toLowerCase();
+  const buttons=(parent,items)=>{
+    parent.replaceChildren();
+    for(const [question,context,glyph,caption] of items){
+      const b=document.createElement('button');
+      b.className='btn btn-outline btn-sm';b.type='button';
+      b.dataset.question=question;
+      b.dataset.context=context;
+      b.innerHTML=icon(glyph||'sparkle');
+      const label=document.createElement('span');
+      label.textContent=caption||t(question);
+      b.append(label);
+      b.setAttribute('data-reviewer-allowed','');parent.append(b);
+    }
+  };
+  async function loadContexts(){
+    const ticket=++generation;
+    const responses=await Promise.allSettled(['/api/workspace/quotes?include_intake=true','/api/shipments','/api/supplier-intelligence','/api/assistant/history'].map(path=>request(path)));
+    if(ticket!==generation)return;
+    setConnection(responses.every(r=>r.status==='fulfilled')?'Online':
+      responses.some(r=>r.status==='fulfilled')?'Limited':'Offline');
+    const [rows,requests,directory,history]=responses.map(r=>r.status==='fulfilled'?r.value:null);
+    quotes=(rows||[]).filter(q=>(q.proposal_id||q.record_type!=='intake')&&q.review_status!=='rejected');
+    shipments=requests||[];
+    if(history&&!busy){
+      clearHistory.hidden=!history.persistent;
+      if(!restored&&history.persistent){
+        restored=true;
+        turns=history.turns;
+        for(const turn of turns){
+          addMessage('user',turn.question);
+          display(addMessage('assistant',turn.answer),turn);
+        }
+      }
+    }
+    questions=[];
+    const focus=quotes.find(q=>(q.proposal_id||q.id)===current());
+    const ordered=[...new Set([focus,...quotes.filter(q=>q.missing?.length||q.conflicts?.length),...quotes].filter(Boolean))];
+    const caption=(key,ref)=>ordered.length===1?t(key):`${t(key)} · ${ref}`;
+    for(const q of ordered.slice(0,3)){
+      const label=q.quote_reference||q.supplier||'this quotation';
+      const route=q.origin&&q.destination?` (${q.origin} → ${q.destination})`:'';
+      const gaps=q.missing?.length||q.conflicts?.length;
+      questions.push([gaps?`Which details are missing or uncertain for ${label}${route}?`:`What is the quoted price for ${label}${route}?`,quoteContext(q),gaps?'search':'price',
+        caption(gaps?'Find missing information':'Show quoted price',label)]);
+    }
+    if(ordered.length){
+      const q=ordered[0],ref=q.quote_reference||q.supplier||'this quotation';
+      questions.push([`What are the payment terms for ${ref}?`,quoteContext(q),'price',caption('Show payment terms',ref)],
+        [`How long is transit for ${ref}?`,quoteContext(q),'route',caption('Show transit time',ref)]);
+    }
+    if(quotes.filter(q=>q.review_status==='imported').length>1)questions.unshift(['Compare matching suppliers','intelligence','compare']);
+    const lane=ordered.find(q=>q.origin&&q.destination);
+    if(lane)questions.push([`Which suppliers cover the route from ${lane.origin} to ${lane.destination}?`,
+      'intelligence','route',`${lane.origin} → ${lane.destination} · ${t('Suppliers')}`]);
+    if(/reefer|refrigerat|temperature-controlled|cold chain/i.test(JSON.stringify(directory?.suppliers||[])))
+      questions.push(['Which suppliers offer refrigerated services?','intelligence','snow',t('Refrigerated services')]);
+    if(!questions.length&&directory?.suppliers?.length)questions.push(['Find missing supplier information','intelligence','search']);
+    if(!questions.length&&shipments.length)questions.push([`Compare offers for ${shipments[0].reference||shipments[0].label}`,'shipment:'+shipments[0].id,'compare']);
+    if(!questions.length)questions.push(['How do I start reviewing quotations?','help']);
+    personalize();
+    buttons(suggestions,questions.slice(0,5));
+    suggestions.hidden=busy;
+    if(!busy){log.append(suggestions);if(turns.length)log.scrollTop=log.scrollHeight;}
+  }
+  function personalize(){
+    const counts={};
+    for(const turn of turns)counts[turn.topic]=(counts[turn.topic]||0)+1;
+    const extras={
+      mail:local('What mail arrived?','Какие письма пришли?','Hansı məktublar gəlib?'),
+      compare:local('Which offer should I choose?','Какое предложение выбрать?','Hansı təklifi seçim?'),
+      write:local('How do I send a draft?','Как отправить черновик?','Qaralamanı necə göndərim?'),
+      help:local('How does this page work?','Как работает эта страница?','Bu səhifə necə işləyir?')
+    };
+    for(const [key,label] of Object.entries(extras)){
+      if((counts[key]||key==='mail'||key==='help')&&!questions.some(item=>item[0]===label))
+        questions.push([label,'',key==='compare'?'compare':'sparkle',label,key]);
+    }
+    const score=item=>counts[item[4]||(/payment/i.test(item[0])?'payment':/transit/i.test(item[0])?'transit':
+      /missing/i.test(item[0])?'missing':/price/i.test(item[0])?'price':/compare/i.test(item[0])?'compare':'directory')]||0;
+    questions.sort((a,b)=>score(b)-score(a));
+  }
   const renderDetails = response => {
     const list = document.createElement('ul');
     list.className = 'assistant-match-list';
@@ -111,78 +216,96 @@ document.getElementById('open-assistant').onclick = async () => {
     }
     return list;
   };
-  const answerProposal = async (id, question) => {
-    const result = await request(`/api/destination-proposals/${encodeURIComponent(id)}`);
-    const fieldsByIntent = {
-      payment_terms: ['Payment_Terms'], contact_email: ['Supplier_Contact_Email', 'Primary_Contact_Email'],
-      transit_days_max: ['Delivery_Time', 'Transit_Time_Min_Days', 'Transit_Time_Max_Days'],
-      fuel_type: ['Fuel_Type', 'Fuel_Surcharge'], valid_until: ['Quotation_Valid_Until'],
-      included_services: ['Included_Charges', 'Excluded_Charges', 'Additional_Charges'],
-      insurance_included: ['Insurance_Included'], customs_included: ['Customs_Included'],
-      origin: ['Origin_City', 'Origin_Port', 'Destination_City', 'Destination_Port'],
-    };
-    const intent = fieldIntent(question)?.[0];
-    const labels = Object.fromEntries(result.schema.map(field=>[field.name, field.label||field.name.replaceAll('_',' ')]));
-    const content = document.createElement('div');
-    content.className = 'assistant-answer-structured';
-    const link = document.createElement('a');
-    link.href = `#/proposals/${encodeURIComponent(id)}`;
-    link.textContent = 'Review extraction and evidence';
-    if (/\bcompar(?:e|ison)\b/i.test(question)) {
-      link.href = '#/comparison';
-      link.textContent = 'Open comparable supplier quotations';
-      content.append(link);
-      return {text: 'Comparison groups reviewed and imported offers with matching routes and pricing terms.', content};
-    }
-    const fields = intent==='missing' ? [...new Set([...result.missing, ...result.uncertain])] : (fieldsByIntent[intent]||[]);
-    for (const field of fields) {
-      if (!(field in labels)) continue;
-      const entry = document.createElement('div');
-      entry.className = 'assistant-evidence';
-      const missing = result.missing.includes(field);
-      const uncertain = result.uncertain.includes(field);
-      const value = result.values[field] || 'Not stated';
-      entry.textContent = `${labels[field]}: ${missing ? 'Missing' : value}${uncertain ? ' · needs confirmation' : ''}`;
-      if (result.evidence?.[field]) {
-        const snippet = document.createElement('blockquote');
-        snippet.textContent = result.evidence[field];
-        entry.append(snippet);
+  function display(message,data){
+    message.bubble.textContent=data.answer;
+    message.bubble.translate=false;
+    let structured=document.createElement('div');
+    structured.className='assistant-answer-structured';
+    if(data.report){
+      for(const item of data.report.rows){
+        const line=document.createElement('a');
+        line.href='#/quotations/'+encodeURIComponent(item.quotation_id);
+        line.textContent=[item.carrier_name||item.quote_reference,item.converted_subtotal,data.report.currency,item.transit_time,...(item.exclusions||[])].filter(Boolean).join(' · ');
+        structured.append(line);
       }
-      content.append(entry);
     }
-    const text = content.children.length ? `Here’s what is recorded for ${result.values.Quotation_Reference||'this quotation'}.`
-      : intent==='missing' ? 'This quotation has no required fields marked missing or uncertain.'
-      : 'I couldn’t identify a matching field. Open the quotation to see all recorded details.';
-    content.append(link);
-    return {text, content};
-  };
+    if(data.directory){
+      const response=data.directory;
+      structured=document.createElement('div');structured.className='assistant-answer-structured';if(response.details?.length) structured.append(renderDetails(response));
+    if(response.data_note && !response.details_title && (response.exact_matches?.length || response.partial_matches?.length)){const note=document.createElement('p');note.className='assistant-evidence';note.textContent=response.data_note;structured.append(note);}if(response.supplier_comparison?.length>1){const suppliers=response.supplier_comparison.map(item=>item.supplier);const dimensions=[['Services',s=>(s.services||[]).map(x=>`${x.Transport_Mode||'Mode unavailable'} · ${x.Service_Type||'Service unavailable'}`).join('; ')||'Not provided'],['Recorded lanes',s=>(s.lanes||[]).map(x=>`${x.Origin_City||x.Origin_Port||'?'} → ${x.Destination_City||x.Destination_Port||'?'} · ${x.Verification_Status||'verification unavailable'}`).join('; ')||s.Primary_Lanes_Regions||'Not provided'],['Payment terms',s=>(s.contracts||[]).map(x=>`${x.Payment_Terms||'Terms unavailable'} · ${x.Verification_Status||'unverified'}`).join('; ')||s.Payment_Terms||'Not provided'],['Quotation examples',s=>(s.quotations||[]).map(x=>`${x.Quotation_Reference||x.Quotation_ID}: ${x.Origin_City||'?'} → ${x.Destination_City||'?'} · ${x.Quoted_Price||'?'} ${x.Currency||''} / ${x.Pricing_Basis||'basis unknown'} · ${x.Record_Data_Status||'unverified'}`).join('; ')||'No quotation examples'],['Compliance',s=>(s.compliance||[]).map(x=>`${x.Certification_Name||x.Compliance_Type} · ${x.Verification_Status||'not verified'}`).join('; ')||'Not provided'],['Verification',s=>s.Verification_Status||'Not provided']];const wrap=document.createElement('div');wrap.className='table-scroll';const table=document.createElement('table');table.className='table table-sm';const head=document.createElement('thead'),headRow=document.createElement('tr'),blank=document.createElement('th');blank.textContent='Dimension';headRow.append(blank);suppliers.forEach(s=>{const th=document.createElement('th');th.textContent=s.Supplier_Name;headRow.append(th);});head.append(headRow);const body=document.createElement('tbody');dimensions.forEach(([title,get])=>{const tr=document.createElement('tr'),th=document.createElement('th');th.textContent=title;tr.append(th);suppliers.forEach(s=>{const td=document.createElement('td');td.textContent=get(s);tr.append(td);});body.append(tr);});table.append(head,body);wrap.append(table);structured.append(wrap);}if(!response.details_title && (response.exact_matches?.length||response.partial_matches?.length)){const matches=[...response.exact_matches.map(s=>({...s,kind:'recorded'})),...response.partial_matches.map(s=>({...s,kind:'partial'}))];const shown=matches.slice(0,5);const list=document.createElement('div');list.className='assistant-match-list';list.innerHTML=shown.map(s=>`<article class="supplier-directory-card"><strong>${e(s.Supplier_Name)}</strong><span class="badge ${s.kind==='recorded'?'badge-success':'badge-warning'}">${e(s.kind==='partial'?'Partial fit':s.match_kind==='exact_lane'?'Exact lane':s.match_kind==='recorded_service'?'Recorded service fit':s.match_kind==='supplier_name'?'Name match':'Recorded fit')}</span><p>${e(s.match_reason||'A recorded supplier field matches')}</p>${s.source_references?.length?`<small class="meta">Sources: ${e(s.source_references.join(', '))}</small>`:''}<a class="btn btn-xs btn-outline" href="#/suppliers/${encodeURIComponent(s.Supplier_ID)}">Open supplier profile</a></article>`).join('');structured.append(list);if(matches.length>shown.length){const more=document.createElement('a');more.className='btn btn-sm btn-outline';more.href='#/suppliers';more.textContent=`View all ${matches.length} matching records`;structured.append(more);}}
+    }
+    for(const item of data.fields||[]){
+      const entry=document.createElement('div');
+      entry.className='assistant-evidence';
+      entry.textContent=t(item.label)+': '+(item.value??t('Missing'))+(item.uncertain?' · '+t('needs confirmation'):'');
+      if(item.evidence && typeof item.evidence==='string'){
+        const source=document.createElement('blockquote');
+        source.textContent=item.evidence;entry.append(source);
+      }
+      structured.append(entry);
+    }
+    if(data.draft){
+      const d=data.draft;
+      const local=(en,ru,az)=>({en,ru,az}[data.language]||en);
+      const card=document.createElement('section');
+      card.className='assistant-evidence agent-letter';
+      const address=document.createElement('strong');
+      address.textContent=local('To','Кому','Kimə')+': '+(d.recipient||local('Specify one address','Укажите один адрес','Bir ünvan göstərin'));
+      const subject=document.createElement('div');
+      subject.textContent=local('Subject','Тема','Mövzu')+': '+d.subject;
+      const body=document.createElement('div');
+      body.textContent=d.body;
+      const copy=document.createElement('button');
+      copy.type='button';copy.className='btn btn-sm btn-outline';copy.dataset.reviewerAllowed='';
+      copy.textContent=local('Copy text','Скопировать текст','Mətni köçür');
+      copy.onclick=async()=>{
+        try{await navigator.clipboard.writeText(d.body);copy.textContent=local('Copied','Скопировано','Köçürüldü');}
+        catch{copy.textContent=local('Select text manually','Выделите текст вручную','Mətni əl ilə seçin');}
+      };
+      card.append(address,subject,body,copy);structured.append(card);
+    }
+    if(data.link?.startsWith('#/')){
+      const link=document.createElement('a');
+      link.href=data.link;
+      link.textContent=data.fields?t('Review extraction and evidence'):local('Open section','Открыть раздел','Bölməni aç');
+      structured.append(link);
+    }
+    if(structured.childElementCount)message.row.append(structured);
+  }
 
   const form = panel.querySelector('#assistant-form');
   const send = form.querySelector('button[type="submit"]');
   const input = form.querySelector('textarea');
+  for(const eventName of ['paste','drop'])input.addEventListener(eventName,event=>{
+    const transfer=event.clipboardData||event.dataTransfer;
+    if(transfer?.files.length||transfer?.types.includes('Files')){
+      event.preventDefault();
+      info.textContent=local('Text only.','Можно вставить только текст.','Yalnız mətn qəbul edilir.');
+    }
+  });
   const spinner = send.querySelector('.loading');
   let busy = false;
   const setBusy = busy => {
-    send.disabled = busy;
+    send.disabled = busy;mic.disabled=busy || !Speech;
     spinner.hidden = !busy;
     form.setAttribute('aria-busy', String(busy));
     for (const suggestion of panel.querySelectorAll('[data-question]')) suggestion.disabled = busy;
   };
   panel.addEventListener('click', event => {
     const suggestion = event.target.closest('[data-question]');
-    if (suggestion) void ask(suggestion.dataset.question);
+    if (suggestion) void ask(suggestion.dataset.question,suggestion.dataset.context,suggestion.textContent);
     if (event.target.closest('a[href^="#/"]')) close();
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
     void ask(input.value);
   });
-  async function ask(question) {
+  async function ask(question,scope,caption) {
     question = question.trim();
     if (!question || busy) return;
     busy = true;
-    const [kind, id] = context.value.split(':');
-    addMessage('user', question);
+    const asked=addMessage('user',caption||question);
+    clearHistory.disabled=true;
     input.value = '';
     setBusy(true);
     suggestions.hidden = true;
@@ -193,25 +316,44 @@ document.getElementById('open-assistant').onclick = async () => {
     pending.bubble.classList.add('assistant-pending');
     pending.bubble.append(dots, 'Thinking…');
     try {
-      let response, structured = null;
-      if(kind==='proposal'&&id){const result=await answerProposal(id,question);structured=result.content;response={answer:result.text};}else if(kind==='quotation'&&id&&!/compare|versus| vs\.? /.test(question.toLowerCase())){const result=await answerQuotation(id,question);structured=result.content;response={answer:result.text};}else if(kind==='quotation'&&id){const detail=await request(`/api/workspace/quotes/${encodeURIComponent(id)}`);response=await request('/api/workspace/comparison',{shipment_id:detail.quotation.shipment_id,question});structured=renderCompare(response,detail.quotation.shipment_id,question);}else if(kind==='shipment'&&id){response=await request('/api/workspace/comparison',{shipment_id:id,question});structured=renderCompare(response,id,question);}else if(kind==='database'&&id&&!/\b(?:payments?|missing|compare|comparison)\b/i.test(question)){response=await request('/api/supplier-agent/chat',{database_id:id,question});const cites=(response.citations||[]).map(c=>Object.values(c).filter(Boolean).join(' · ')).filter(Boolean);if(cites.length){structured=document.createElement('div');structured.className='assistant-answer-structured';const refs=document.createElement('div');refs.className='assistant-evidence';refs.textContent=`Supplier record references: ${cites.join(' | ')}`;structured.append(refs);}}else{response=await request('/api/supplier-intelligence/query',{question});structured=document.createElement('div');structured.className='assistant-answer-structured';if(response.details?.length) structured.append(renderDetails(response));
-    if(response.data_note){const note=document.createElement('p');note.className='assistant-evidence';note.textContent=response.data_note;structured.append(note);}if(response.supplier_comparison?.length>1){const suppliers=response.supplier_comparison.map(item=>item.supplier);const dimensions=[['Services',s=>(s.services||[]).map(x=>`${x.Transport_Mode||'Mode unavailable'} · ${x.Service_Type||'Service unavailable'}`).join('; ')||'Not provided'],['Recorded lanes',s=>(s.lanes||[]).map(x=>`${x.Origin_City||x.Origin_Port||'?'} → ${x.Destination_City||x.Destination_Port||'?'} · ${x.Verification_Status||'verification unavailable'}`).join('; ')||s.Primary_Lanes_Regions||'Not provided'],['Payment terms',s=>(s.contracts||[]).map(x=>`${x.Payment_Terms||'Terms unavailable'} · ${x.Verification_Status||'unverified'}`).join('; ')||s.Payment_Terms||'Not provided'],['Quotation examples',s=>(s.quotations||[]).map(x=>`${x.Quotation_Reference||x.Quotation_ID}: ${x.Origin_City||'?'} → ${x.Destination_City||'?'} · ${x.Quoted_Price||'?'} ${x.Currency||''} / ${x.Pricing_Basis||'basis unknown'} · ${x.Record_Data_Status||'unverified'}`).join('; ')||'No quotation examples'],['Compliance',s=>(s.compliance||[]).map(x=>`${x.Certification_Name||x.Compliance_Type} · ${x.Verification_Status||'not verified'}`).join('; ')||'Not provided'],['Verification',s=>s.Verification_Status||'Not provided']];const wrap=document.createElement('div');wrap.className='table-scroll';const table=document.createElement('table');table.className='table table-sm';const head=document.createElement('thead'),headRow=document.createElement('tr'),blank=document.createElement('th');blank.textContent='Dimension';headRow.append(blank);suppliers.forEach(s=>{const th=document.createElement('th');th.textContent=s.Supplier_Name;headRow.append(th);});head.append(headRow);const body=document.createElement('tbody');dimensions.forEach(([title,get])=>{const tr=document.createElement('tr'),th=document.createElement('th');th.textContent=title;tr.append(th);suppliers.forEach(s=>{const td=document.createElement('td');td.textContent=get(s);tr.append(td);});body.append(tr);});table.append(head,body);wrap.append(table);structured.append(wrap);}if(response.exact_matches?.length||response.partial_matches?.length){const matches=[...response.exact_matches.map(s=>({...s,kind:'recorded'})),...response.partial_matches.map(s=>({...s,kind:'partial'}))];const shown=matches.slice(0,5);const list=document.createElement('div');list.className='assistant-match-list';list.innerHTML=shown.map(s=>`<article class="supplier-directory-card"><strong>${e(s.Supplier_Name)}</strong><span class="badge ${s.kind==='recorded'?'badge-success':'badge-warning'}">${e(s.kind==='partial'?'Partial fit':s.match_kind==='exact_lane'?'Exact lane':s.match_kind==='recorded_service'?'Recorded service fit':s.match_kind==='supplier_name'?'Name match':'Recorded fit')}</span><p>${e(s.match_reason||'A recorded supplier field matches')}</p>${s.source_references?.length?`<small class="meta">Sources: ${e(s.source_references.join(', '))}</small>`:''}<a class="btn btn-xs btn-outline" href="#/suppliers/${encodeURIComponent(s.Supplier_ID)}">Open supplier profile</a></article>`).join('');structured.append(list);if(matches.length>shown.length){const more=document.createElement('a');more.className='btn btn-sm btn-outline';more.href='#/suppliers';more.textContent=`View all ${matches.length} matching records`;structured.append(more);}}}
-      if (response.wording === 'plain') {
-        structured ||= document.createElement('div');
-        structured.classList.add('assistant-answer-structured');
-        const status = document.createElement('p');
-        status.className = 'assistant-evidence';
-        status.textContent = 'Showing the workspace result. GPT wording wasn’t available for this reply.';
-        structured.prepend(status);
+      const data=await request('/api/assistant/ask',{
+        question,language:local('en','ru','az'),context:scope||'',page:location.hash.split('?')[0].slice(0,150)
+      });
+      if(data.topic==='blocked'){
+        pending.row.remove();asked.row.remove();
+        info.textContent=local('Only appropriate work questions are supported.','Только рабочие вопросы без ненормативной лексики.','Yalnız etik iş sualları qəbul olunur.');
+        return;
       }
-      const answer = response.answer || response.explanation || response.plain_answer || 'No answer was returned. Try again.';
-      pending.bubble.textContent = answer;
-      if (structured) pending.row.append(structured);
-      addFollowups(pending.row, question, kind);
+      info.textContent='';
+      display(pending,data);
+      if(data.topic==='unavailable'){
+        pending.bubble.classList.add('assistant-error');
+        const retry=document.createElement('button');
+        retry.type='button';
+        retry.className='btn btn-sm btn-outline';
+        retry.dataset.reviewerAllowed='';
+        retry.textContent=local('Try again','Повторить','Yenidən cəhd et');
+        retry.onclick=()=>{
+          if(busy)return;
+          asked.row.remove();
+          pending.row.remove();
+          const unsent=input.value;
+          void ask(question,scope,caption);
+          input.value=unsent;
+        };
+        pending.row.append(retry);
+        return;
+      }
+      turns.push({question,topic:data.topic});turns=turns.slice(-50);
+      personalize();
+      if(data.open && data.link?.startsWith('#/') && panel.open){ close();location.hash=data.link; }
     } catch (error) {
       pending.bubble.textContent = error.message || 'The assistant could not complete this request. Try again.';
       pending.bubble.classList.add('assistant-error');
     } finally {
+      clearHistory.disabled=false;
+      buttons(suggestions,questions.filter(([q])=>q!==question).slice(0,3));
+      suggestions.hidden=false;log.append(suggestions);
       busy = false;
       pending.bubble.classList.remove('assistant-pending');
       setBusy(false);
@@ -227,5 +369,39 @@ document.getElementById('open-assistant').onclick = async () => {
     }
   }
   void loadContexts();
-  context.focus();
+  input.focus();
+  const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const mic=panel.querySelector('#voice'),info=panel.querySelector('#voice-status');
+  if(!Speech){
+    mic.disabled=true;
+    mic.title=t('Dictation unavailable in this browser');
+    mic.setAttribute('aria-label',mic.title);
+  }else{
+    mic.hidden=false;
+    mic.title=t('Browser dictation may use an online speech service. Review the text before submitting.');
+    const voice=new Speech();
+    let listening=false,keep=false;
+    const reset=()=>{listening=false;mic.innerHTML=icon('mic',19);mic.setAttribute('aria-label',t('Dictate'));mic.setAttribute('aria-pressed','false');};
+    mic.onclick=()=>{
+      if(listening){voice.stop();return;}
+      voice.lang=({az:'az-AZ',ru:'ru-RU',en:'en-US'})[document.documentElement.lang]||document.documentElement.lang||'en-US';
+      try{
+        listening=keep=true;
+        mic.innerHTML=icon('stop',19);mic.setAttribute('aria-label',t('Stop'));mic.setAttribute('aria-pressed','true');
+        info.textContent='Listening… Review your question before sending.';voice.start();
+      }catch{keep=false;reset();info.textContent='Dictation could not start. Type your question instead.';}
+    };
+    voice.onresult=event=>{
+      if(keep&&panel.open)input.value=[input.value.trim(),event.results[0][0].transcript].filter(Boolean).join(' ');
+      info.textContent='';input.focus();
+    };
+    voice.onerror=event=>{info.textContent=event.error==='not-allowed'?'Allow microphone access in your browser to dictate.':'Dictation unavailable. You can type instead.';};
+    voice.onend=()=>{reset();if(info.textContent===FreightLocale.text('Listening… Review your question before sending.'))info.textContent='';};
+    panel.addEventListener('close',()=>{keep=false;if(listening)voice.abort();});
+  }
+  window.addEventListener('hashchange',()=>{lastContext='';if(panel.open)void loadContexts();});
+  const refresh=setInterval(()=>{
+    if(!panel.isConnected){clearInterval(refresh);return;}
+    if(panel.open&&!busy&&!document.hidden)void loadContexts();
+  },60000);
 };

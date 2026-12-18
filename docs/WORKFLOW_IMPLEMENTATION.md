@@ -13,7 +13,7 @@ Approved scope implemented on 2026-11-08. The colored visual system, rounded con
 | Intake | Restored bounded document upload, duplicate choices, local parsing, classification gates and extraction; supported PDF/XLSX/DOCX/TXT/EML/CSV formats |
 | Supplier replies | Stable ordered question IDs, quotation-version context, formal/short/numbered/comma-separated answers, local-model interpretation for informal answers, explicit ambiguities and contextual confirmations |
 | Merge and validation | Only relevant fields update; conflicting scalar/charge/service values are retained as candidates; human decisions require reasons; deterministic revalidation resolves answered gaps; new quotation versions invalidate approval |
-| Drafts and sending | Drafts persist locally without Gmail; recipient/content editing, explicit content approval, typed SEND and final sending; edits invalidate approval; original sent question order/context retained |
+| Drafts and sending | Drafts persist locally without Gmail; recipient/content editing, explicit content approval, account password verification and final sending; edits invalidate approval; original sent question order/context retained |
 | Delivery reliability | Conditional send claim, repeat-request idempotency and a locked uncertain-result state requiring a human Gmail Sent check; no automatic retry/send |
 | Approval and import | Shared CLI/API readiness gate, independent approval and idempotent import, optional reviewed supplier CSV append, destination journal and serialized CSV writes |
 | Archive | Separate rejected/invalid/archived dispositions; fixed reason category plus explanation; preserved read-only original sources, source download, correspondence and versions |
@@ -45,7 +45,7 @@ node --check src/freight_agent/web/static/app.js
 
 JavaScript syntax checks cover every page module. `git diff --check` validates whitespace.
 
-The regression suite uses temporary SQLite databases/workspaces and automatic FakeLLM/FunctionModel substitution, plus a mocked Gmail transport. It covers the requested complete/missing/unlabeled quote scenarios, contextual multi-answer and confirmation handling, conflicts, completed replies, unknown currency/units, incompatible prices, cheapest/fastest highlighting DTOs, archive dispositions, explicit SEND, draft edits, send idempotency/reconciliation, additive v8 migration, classification gates, source locations, local draft persistence and source access.
+The regression suite uses temporary SQLite databases/workspaces and automatic FakeLLM/FunctionModel substitution, plus a mocked Gmail transport. It covers the requested complete/missing/unlabeled quote scenarios, contextual multi-answer and confirmation handling, conflicts, completed replies, unknown currency/units, incompatible prices, cheapest/fastest highlighting DTOs, archive dispositions, explicit password-confirmed sending, draft edits, send idempotency/reconciliation, additive v8 migration, classification gates, source locations, local draft persistence and source access.
 
 For browser proof, start the isolated synthetic profile in one terminal:
 

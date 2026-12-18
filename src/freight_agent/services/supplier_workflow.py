@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..config import Settings
+from .draft_language import language_for, localized_body
 from ..db.engine import get_session
 from ..db.models import (AuditEventRow, CarrierRow, FieldEvidenceRow, GapRow, GmailAccountRow,
                          GmailMessageRow, IntakeItemRow, QuotationRow, SupplierChatRow,
@@ -55,7 +56,7 @@ def route_databases(settings: Settings, text: str) -> tuple[list[dict], str | No
     if database_id is None and master_file.is_file():
         try:
             connected = connect_supplier_database_path(
-                settings, str(master_file), name="Supplier Master Database",
+                settings, str(master_file), name="Supplier Directory",
                 description="One unified supplier and freight quotation master table.",
                 category="Supplier master", routing_aliases=["freight quotation", "supplier quote", "carrier offer"],
             )
@@ -101,12 +102,22 @@ def route_databases(settings: Settings, text: str) -> tuple[list[dict], str | No
 def _normalize_aliases(field: dict) -> list[str]:
     names = [field["name"].replace("_", " "), field.get("label", "")]
     if field["name"] == "Supplier_Name":
-        names.extend(["Supplier", "Vendor", "Company"])
+        names.extend(["Supplier", "Vendor", "Company", "Vendor name", "Carrier name", "Service provider"])
     if field["name"] == "Primary_Contact_Email":
         names.extend(["Email", "Contact Email"])
     if field["name"] == "Category":
         names.append("Service")
     canonical_aliases = {
+        "Delivery_Time": ["Transit Duration", "Transit Time", "Delivery Duration", "Delivery lead time",
+                          "Transit period", "Shipping time", "Estimated transit time", "Lead time"],
+        "Supplier_Contact_Email": ["Supplier email", "Vendor email", "Carrier email"],
+        "Destination_City": ["Delivery city", "City of delivery", "Final destination city"],
+        "Destination_Country": ["Delivery country", "Country of delivery", "Country of destination"],
+        "Origin_City": ["Pickup city", "City of origin"],
+        "Origin_Country": ["Pickup country", "Country of origin"],
+        "Pricing_Basis": ["Rate basis", "Pricing unit"],
+        "Payment_Terms": ["Payment conditions"],
+        "Quotation_Reference": ["Quotation number", "Quote number", "Quote reference"],
         "Quotation_Valid_Until": ["Valid until", "Valid through", "Expiry date", "Expiration date"],
         "Quoted_Price": ["Quoted price", "Total price", "Freight price", "Price"],
     }
@@ -116,7 +127,6 @@ def _normalize_aliases(field: dict) -> list[str]:
 
 
 def _extract_field(field: dict, text: str) -> tuple[str | None, str | None]:
-    lowered = text.lower()
     aliases = _normalize_aliases(field)
     for alias in sorted(aliases, key=len, reverse=True):
         escaped = re.escape(alias)
@@ -379,15 +389,16 @@ def _match_database_record(schema: list[dict], proposed: dict[str, str], _text: 
 
 def _action_payloads(session, actions: list[SupplierQuotationActionRow]) -> list[dict]:
     from ..db.models import IntakeItemRow
-    from .quotation_naming import name_for_intake
+    from .quotation_naming import names_for_intakes
 
     database_ids = {action.database_id for action in actions if action.database_id}
     names = {row.id: row.name for row in session.scalars(
         select(SupplierDatabaseRow).where(SupplierDatabaseRow.id.in_(database_ids))).all()} if database_ids else {}
     intake_ids = {action.intake_id for action in actions}
-    files = {row.id: row.original_filename for row in session.scalars(
-        select(IntakeItemRow).where(IntakeItemRow.id.in_(intake_ids))).all()} if intake_ids else {}
-    labels = {intake_id: name_for_intake(session, intake_id) for intake_id in files}
+    files = dict(session.execute(
+        select(IntakeItemRow.id, IntakeItemRow.original_filename).where(IntakeItemRow.id.in_(intake_ids))
+    ).all()) if intake_ids else {}
+    labels = names_for_intakes(session, files)
     payloads = [{"id": action.id, "intake_id": action.intake_id, "file": files.get(action.intake_id),
              "name": labels.get(action.intake_id) or files.get(action.intake_id),
              "database_id": action.database_id, "database_name": names.get(action.database_id) if action.database_id else None,
@@ -655,53 +666,216 @@ def _append_row(settings: Settings, database: SupplierDatabaseRow, row: dict[str
     return normalized, str(backup)
 
 
+def _clarification_body(reference: str, values: dict, evidence: dict, schema: dict,
+                        names: list[str], uncertain: bool, follow_up: bool,
+                        unconfirmed: list[str], language: str = "en") -> str:
+    def stated(key: str) -> str:
+        if key in names or key in unconfirmed or not evidence.get(key):
+            return ""
+        return str(values.get(key) or "").strip()
+
+    if language in {"az", "ru"}:
+        return localized_body(language, reference, values, evidence, schema, names, uncertain, follow_up, stated)
+
+    origin, destination = stated("Origin_City"), stated("Destination_City")
+    route = (f" from {origin}" if origin else "") + (f" to {destination}" if destination else "")
+    intro = "Thanks for getting back to us about" if follow_up else "Thank you for"
+    lines = ["Hello,", "", f"{intro} quote {reference}{route}."]
+    if stated("Quoted_Price") and stated("Currency"):
+        price = f"{stated('Currency')} {stated('Quoted_Price')} {stated('Pricing_Basis')}".strip()
+        lines.append(f"We have the quoted rate as {price}.")
+    if not route and stated("Cargo_Type"):
+        lines.append(f"The shipment is listed as {stated('Cargo_Type')}.")
+    lines.append("")
+    if uncertain:
+        lines.append("Could you check the following and correct anything we’ve misunderstood?")
+    else:
+        lines.append("We’re still missing the following details." if follow_up else
+                     "We couldn’t find the following details in the quote.")
+    questions = {
+        "Destination_City": "Which city is the shipment going to?",
+        "Destination_Country": "Which country is the shipment going to?",
+        "Delivery_Time": "How long will transit take, in days or hours?",
+        "Additional_Charges": "Which extra fees apply, and how much is each? If there are none, please say so.",
+        "Payment_Terms": "When is payment due?",
+        "Quoted_Price": "What is the freight rate, including the currency and pricing unit?",
+    }
+    for name in names:
+        label = schema[name].get("label") or name.replace("_", " ")
+        if uncertain and values.get(name) is not None:
+            question = f"{label} — we read this as {values[name]}. Is that correct?"
+        elif uncertain and evidence.get(name):
+            excerpt = " ".join(str(evidence[name]).split())[:180]
+            question = f'{label} — the quote says “{excerpt}”. What should we use?'
+        else:
+            question = questions.get(name, f"Could you specify the {label.lower()}?")
+        lines.append(f"• {question}")
+    return "\n".join([*lines, "", "Many thanks,", "Freight team"])
+
+
+def _requested_fields(proposal: dict, schema: dict) -> tuple:
+    uncertain_names = [name for name in (proposal.get("uncertain") or []) if name in schema
+                       and schema[name].get("company_rule", {}).get("request_if_missing", "true") == "true"]
+    missing_names = [name for name in (proposal.get("missing") or []) if name in schema
+                     and schema[name].get("company_rule", {}).get("request_if_missing", "true") == "true"]
+    return (
+        ("supplier_confirmation", "Supplier confirmation", uncertain_names),
+        ("missing_information", "Missing quotation information", missing_names),
+    )
+
+
+def clarification_preview(proposal: dict, language: str = "en") -> list[str]:
+    if proposal["status"] != "needs_information" or proposal.get("supplier_match", {}).get("status") == "conflict":
+        return []
+    schema = {field["name"]: field for field in proposal["schema"]}
+    values = proposal["values"]
+    return [_clarification_body(values.get("Quotation_Reference") or values["Quotation_ID"], values,
+                                proposal["evidence"], schema, fields, kind == "supplier_confirmation",
+                                bool(proposal.get("reply_history")), proposal.get("uncertain", []), language)
+            for kind, _, fields in _requested_fields(proposal, schema) if fields]
+
+
+def localize_pending_drafts(settings: Settings, language: str) -> int:
+    """Only rephrase untouched local drafts, never a reviewed or Gmail-saved message."""
+    from ..db.models import DestinationProposalRow, SupplierEmailDraftRow as Draft
+    from sqlalchemy import text
+
+    changed = 0
+    with get_session(settings) as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        drafts = session.query(Draft, DestinationProposalRow).join(
+            DestinationProposalRow, Draft.destination_proposal_id == DestinationProposalRow.id
+        ).filter(Draft.status == "draft", Draft.gmail_draft_id.is_(None),
+                 DestinationProposalRow.status == "needs_information",
+                 ~session.query(AuditEventRow).filter(
+                     AuditEventRow.entity_id == Draft.id, AuditEventRow.action.in_(
+                         ["human_saved", "approved", "sent"])).exists())
+        for draft, proposal in drafts:
+            result = json.loads(proposal.result_json)
+            schema = {f["name"]: f for f in result.get("requirements_schema") or json.loads(proposal.schema_json)}
+            values = result["values"]
+            reference = values.get("Quotation_Reference") or values.get("Quotation_ID")
+            for kind, title, names in _requested_fields(result, schema):
+                if kind != draft.draft_type or not names or names != json.loads(draft.requested_fields_json or "[]"):
+                    continue
+                versions = {lang: _clarification_body(reference, values, result["evidence"], schema, names,
+                    kind == "supplier_confirmation", bool(result.get("reply_history")), result.get("uncertain", []), lang)
+                    for lang in ("en", "ru", "az")}
+                if draft.body not in versions.values() or draft.body == versions[language]:
+                    continue
+                draft.body = versions[language]
+                subjects = [_draft_subject(kind, title, reference, bool(result.get("reply_history")), lang)
+                            for lang in versions]
+                if draft.subject in subjects:
+                    draft.subject = _draft_subject(kind, title, reference, bool(result.get("reply_history")), language)
+                draft.updated_at = utcnow_iso()
+                session.add(AuditEventRow(id=str(uuid4()), entity_type="supplier_email_draft",
+                    entity_id=draft.id, action="draft_language_changed",
+                    details_json=json.dumps({"language": language}), created_at=draft.updated_at))
+                changed += 1
+        session.commit()
+    return changed
+
+
+def _draft_subject(kind: str, title: str, reference: str, follow_up: bool, language: str) -> str:
+    if language == "en":
+        return f"{'Follow-up: ' if follow_up else ''}{title}: {reference}"
+    titles = ("Təklifin təsdiqi", "Çatışmayan məlumatlar") if language == "az" else (
+        "Подтверждение предложения", "Уточнение деталей предложения")
+    return titles[0 if kind == "supplier_confirmation" else 1] + ": " + reference
+
+
+def _automatic_draft(session, draft) -> bool:
+    """Ownership is explicit: manually composed drafts have no generator event."""
+    if draft.gmail_draft_id:
+        return False
+    actions = {entry.action for entry in session.query(AuditEventRow).filter_by(
+        entity_type="supplier_email_draft", entity_id=draft.id)}
+    return bool(actions & {"created", "refreshed"}) and not (actions & {"human_saved", "discarded"})
+
+
+def retire_answered_drafts(session, proposal_id: str, result: dict) -> None:
+    """Archive obsolete automatic questions even when no new draft may be made."""
+    from ..db.models import SupplierEmailDraftRow as Draft
+    for draft in session.query(Draft).filter(Draft.destination_proposal_id == proposal_id,
+            Draft.draft_type.in_(["supplier_confirmation", "missing_information"]),
+            Draft.status.in_(["draft", "approved", "send_failed"])):
+        group = "uncertain" if draft.draft_type == "supplier_confirmation" else "missing"
+        requested = set(json.loads(draft.requested_fields_json or "[]"))
+        outstanding = set(result[group])
+        # A permitted partial refresh edits the existing local draft, not a duplicate.
+        if requested <= outstanding or (requested & outstanding and result["draft_decision"]["should_create_draft"]):
+            continue
+        if not _automatic_draft(session, draft):
+            continue
+        draft.status, draft.updated_at = "cancelled", utcnow_iso()
+        session.add(AuditEventRow(id=str(uuid4()), entity_type="supplier_email_draft", entity_id=draft.id,
+            action="superseded_after_supplier_reply",
+            details_json=json.dumps({"destination_proposal_id": proposal_id, "draft_type": draft.draft_type}),
+            created_at=draft.updated_at))
+
+
 def generate_proposal_clarification_drafts(settings: Settings, proposal_id: str,
                                            proposal: dict) -> list[dict]:
     """Persist one supplier-confirmation and one missing-information draft per proposal."""
     from ..db.models import DestinationProposalRow, SupplierEmailDraftRow
     from .gmail_drafts import _address, _validate_content
 
+    if not proposal.get("draft_decision", {}).get("should_create_draft", True):
+        return []
     result = proposal
     has_previous_reply = bool(result.get("reply_history"))
     schema = {str(field.get("name")): field for field in proposal.get("schema", [])}
     values = proposal.get("values", {}) or {}
-    confidence = proposal.get("confidence", {}) or {}
-    explanations = proposal.get("explanations", {}) or {}
     evidence = proposal.get("evidence", {}) or {}
-    uncertain_names = [name for name in (proposal.get("uncertain") or []) if name in schema]
-    missing_names = [name for name in (proposal.get("missing") or []) if name in schema]
-    field_specs = (
-        ("supplier_confirmation", "Supplier confirmation", uncertain_names),
-        ("missing_information", "Missing quotation information", missing_names),
-    )
+    if proposal.get("supplier_match", {}).get("status") == "conflict":
+        return []
+    language = language_for(settings)
+    field_specs = _requested_fields(proposal, schema)
+    uncertain_names = field_specs[0][2]
 
     with get_session(settings) as session:
+        from sqlalchemy import text
+        session.execute(text("BEGIN IMMEDIATE"))
         proposal_row = session.get(DestinationProposalRow, proposal_id)
         if proposal_row is None:
             raise NotFoundError("Quotation proposal not found")
+        if ((proposal_row.status != "needs_information" and any(fields for _, _, fields in field_specs))
+                or (proposal.get("updated_at") and proposal["updated_at"] != proposal_row.updated_at)):
+            return []
         intake = session.get(IntakeItemRow, proposal_row.intake_id)
         message = session.get(GmailMessageRow, intake.gmail_message_id) if intake and intake.gmail_message_id else None
         account = session.get(GmailAccountRow, message.account_id) if message else None
+        if settings.company_scope and intake and not intake.gmail_message_id:
+            connected = session.query(GmailAccountRow).filter(GmailAccountRow.status == "connected").limit(2).all()
+            account = connected[0] if len(connected) == 1 else None
         recipient = _address(message.sender if message else None)
         if not recipient:
-            recipient = _address(str(values.get("Supplier_Contact_Email") or values.get("Primary_Contact_Email") or ""))
+            recipient = _address(str(values.get("Supplier_Contact_Email") or values.get("Primary_Contact_Email")
+                                     or proposal.get("supplier_match", {}).get("contact") or ""))
         if not account or not recipient:
-            # This workflow is entered from mailbox intake. A file without a linked
-            # mailbox sender cannot produce a sendable supplier email yet.
             return []
+        thread_id = message.gmail_thread_id if message else None
         subject_root = str(values.get("Quotation_Reference") or values.get("Quotation_ID") or
                            (intake.subject if intake else "Freight quotation"))
-        supplier_name = str(values.get("Supplier_Name") or recipient)
         generated: list[dict] = []
         existing_rows = session.query(SupplierEmailDraftRow).filter(
             SupplierEmailDraftRow.destination_proposal_id == proposal_id).order_by(
                 SupplierEmailDraftRow.created_at.desc()).all()
         now = utcnow_iso()
         for draft_type, title, field_names in field_specs:
-            active = next((row for status in ("draft", "approved", "cancelled") for row in existing_rows
+            if any(row.draft_type == draft_type and row.status in {"sending","pending_confirmation"}
+                   for row in existing_rows):
+                continue
+            active = next((row for status in ("draft", "approved", "send_failed") for row in existing_rows
                            if row.draft_type == draft_type and row.status == status), None)
+            if active and not _automatic_draft(session, active):
+                continue
+            if not active and any(row.status == "cancelled" and row.draft_type == draft_type
+                                  and row.updated_at >= proposal_row.updated_at for row in existing_rows):
+                continue  # Re-reading an unchanged source must not undo a person's discard.
             if not field_names:
-                if active and active.status in {"draft", "approved"}:
+                if active and active.status in {"draft", "approved", "send_failed"}:
                     active.status = "cancelled"
                     active.updated_at = now
                     session.add(AuditEventRow(id=str(uuid4()), entity_type="supplier_email_draft",
@@ -712,47 +886,14 @@ def generate_proposal_clarification_drafts(settings: Settings, proposal_id: str,
             # A saved draft is user-owned content. Keep it while the proposal is
             # unchanged; a new supplier reply advances the proposal timestamp and
             # allows the unanswered fields to be refreshed.
-            if active and active.status == "draft" and active.updated_at >= proposal_row.updated_at:
+            if active and active.status in {"draft", "send_failed"} and active.updated_at >= proposal_row.updated_at:
                 generated.append({"id": active.id, "draft_type": draft_type, "subject": active.subject,
-                                  "recipient": active.recipient, "status": "draft"})
+                                  "recipient": active.recipient, "status": active.status})
                 continue
-            lines = []
-            for index, name in enumerate(field_names, start=1):
-                field = schema[name]
-                label = str(field.get("label") or name.replace("_", " "))
-                if draft_type == "supplier_confirmation":
-                    candidate = str(values.get(name) or "candidate not extracted")
-                    score = confidence.get(name)
-                    score_text = f" ({round(float(score) * 100)}% confidence)" if score is not None else ""
-                    reason = str(explanations.get(name) or "The quotation wording is ambiguous.")
-                    source_excerpt = str(evidence.get(name) or "")
-                    lines.append(f"{index}. {label}: {candidate}{score_text}. {reason}" +
-                                 (f' Source excerpt: “{source_excerpt}”' if source_excerpt else "") +
-                                 f"\n   Could you please confirm the {label.casefold()} for this quotation?")
-                else:
-                    lines.append(f"{index}. {label}: Could you please provide or confirm this information?")
-            if draft_type == "supplier_confirmation":
-                if has_previous_reply:
-                    intro = (f"Thank you for your reply to our earlier questions about quotation {subject_root} from {supplier_name}. "
-                             "Your previous reply did not fully resolve the questions below. We have reanalyzed the offer, "
-                             "but these details are still unclear or inconsistent with the quotation. "
-                             "Please provide a more detailed answer to each point so we can complete the review:")
-                else:
-                    intro = (f"We are reviewing quotation {subject_root} from {supplier_name}. "
-                             "The quotation contains the following details, but the source is not conclusive:")
-            else:
-                if has_previous_reply:
-                    intro = (f"Thank you for your reply to our earlier questions about quotation {subject_root} from {supplier_name}. "
-                             "Your previous reply did not fully answer the questions below. We have reanalyzed the offer, "
-                             "but these details are still missing or unclear. Please provide a more detailed response "
-                             "to each point so we can complete the quotation review:")
-                else:
-                    intro = (f"We are reviewing quotation {subject_root} from {supplier_name}. "
-                             "The following required details were not found in the quotation:")
-            body = "Hello,\n\n" + intro + "\n\n" + "\n\n".join(lines) + \
-                   "\n\nThank you for your help.\n\nKind regards,\nFreight AI Agent"
-            subject = f"{'Follow-up: ' if has_previous_reply else ''}{title}: {subject_root}"
-            if message.gmail_thread_id and message.subject.strip():
+            body = _clarification_body(subject_root, values, evidence, schema, field_names,
+                                       draft_type == "supplier_confirmation", has_previous_reply, uncertain_names, language)
+            subject = _draft_subject(draft_type, title, subject_root, has_previous_reply, language)
+            if message and thread_id and message.subject.strip():
                 subject = message.subject.strip()
                 if not subject.casefold().startswith("re:"):
                     subject = "Re: " + subject
@@ -766,7 +907,7 @@ def generate_proposal_clarification_drafts(settings: Settings, proposal_id: str,
                 active = SupplierEmailDraftRow(
                     id=str(uuid4()), destination_proposal_id=proposal_id, draft_type=draft_type,
                     requested_fields_json=json.dumps(field_names),
-                    gmail_account_id=account.id, gmail_thread_id=message.gmail_thread_id,
+                    gmail_account_id=account.id, gmail_thread_id=thread_id,
                     bound_recipient=recipient, recipient=recipient, cc="", subject=subject, body=body,
                     status="draft", created_at=now, updated_at=now,
                 )
@@ -779,7 +920,7 @@ def generate_proposal_clarification_drafts(settings: Settings, proposal_id: str,
                 active.immutable_approved_body = None
                 active.approved_subject = None
                 active.gmail_account_id = account.id
-                active.gmail_thread_id = message.gmail_thread_id
+                active.gmail_thread_id = thread_id
                 active.bound_recipient = recipient
                 active.recipient = recipient
                 active.cc = ""

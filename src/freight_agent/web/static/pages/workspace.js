@@ -1,6 +1,7 @@
 /* Canonical quotation pages; business decisions come from the service DTOs. */
 window.WorkspacePages = (() => {
   const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const workDay = date => date ? new Intl.DateTimeFormat("sv-SE",{timeZone:window.freightSession?.timezone}).format(new Date(date)) : "";
   const label = value => String(value).replaceAll('_', ' ');
   const link = (id, text) => `<a class="btn btn-sm btn-outline" href="#/quotations/${e(id)}">${e(text)}</a>`;
   const request = async (path, body, {trackRoute = true} = {}) => {
@@ -33,7 +34,7 @@ window.WorkspacePages = (() => {
     const approvedProposalCount=proposals.filter(p=>p.status==='approved').length;
     const proposalHTML=proposals.length?`<details class="collapse collapse-arrow proposal-workspace" id="proposal-workspace">
       <summary class="collapse-title proposal-workspace-summary">
-        <span class="proposal-summary-label"><strong id="proposal-heading">Supplier Master Database records</strong><small>${proposals.length} quotation ${proposals.length===1?'record':'records'} prepared for one unified database</small></span>
+        <span class="proposal-summary-label"><strong id="proposal-heading">Supplier Directory records</strong><small>${proposals.length} quotation ${proposals.length===1?'record':'records'} prepared for one unified database</small></span>
         <span class="badge badge-warning">${readyProposalCount} awaiting approval</span><span class="badge badge-info">${approvedProposalCount} awaiting import</span>
       </summary>
       <div class="collapse-content"><div class="proposal-list">${[...new Set(proposals.map(p=>p.intake_id))].map(sourceId=>{const proposal=proposals.find(p=>p.intake_id===sourceId);return `<section class="proposal-source"><h3 title="${e(proposal.source_name||'')}">Quotation source <small>${e(proposal.source_name||'Original document')}</small></h3>${proposals.filter(p=>p.intake_id===sourceId).map(p=>{
@@ -42,7 +43,7 @@ window.WorkspacePages = (() => {
         const detailRows=p.schema.filter(f=>f.scope!=='system').map(f=>{
           const status=p.field_status?.[f.name]||((p.missing||[]).includes(f.name)?'missing':(p.values||{})[f.name]!=null?'high_confidence':'not_stated');
           const score=p.confidence?.[f.name];
-          const statusText=status==='high_confidence'?'Green · high confidence':status==='uncertain'?'Yellow · confirm with supplier':status==='missing'?'Red · missing from quotation':status==='not_applicable'?'Not applicable':status==='supplier_master'?'Supplier master record':'Not stated';
+          const statusText=status==='high_confidence'?'Green · high confidence':status==='uncertain'?'Yellow · confirm with supplier':status==='missing'?'Red · missing from quotation':status==='not_applicable'?'Not applicable':status==='supplier_master'?'Supplier directory record':'Not stated';
           const confidenceText=score==null?'—':`${Math.round(Number(score)*100)}%`;
           const raw=p.values?.[f.name];
           const value=status==='missing'?'Missing from quotation':status==='not_applicable'?'Not applicable':raw==null||raw===''?'Not stated':String(raw);
@@ -50,8 +51,8 @@ window.WorkspacePages = (() => {
           const reason=p.explanations?.[f.name];
           return `<tr><td><strong>${e(fieldLabel(f))}</strong>${f.required?' <span class="badge badge-xs badge-warning">Required</span>':''}</td><td>${e(value)}${['high_confidence','uncertain'].includes(status)?` <span class="badge badge-sm ${fieldTone(status)}">${e(confidenceText)}</span>`:''}</td><td><span class="badge badge-sm ${fieldTone(status)}">${e(statusText)}</span>${reason?`<p class="meta">${e(reason)}</p>`:''}${excerpt?`<details><summary>Source evidence</summary><blockquote>${e(excerpt)}</blockquote></details>`:status==='missing'?'<span class="meta">Supplier clarification is required.</span>':''}</td></tr>`;
         }).join('');
-        const attachedDrafts=drafts.filter(d=>d.destination_proposal_id===p.id&&d.status!=='cancelled');
-        return `<details class="proposal-item"><summary><span class="proposal-destination"><strong>${e(p.database_name||'Supplier Master Database')}</strong><small>${Object.values(p.values||{}).filter(v=>v!==null&&v!==undefined&&v!=='').length} values · ${(p.uncertain||[]).length} uncertain · ${(p.missing||[]).length} missing</small></span><span class="badge badge-sm ${proposalTone(p.status)}">${e(proposalStatus(p.status))}</span><span class="proposal-expand">Review fields</span></summary><div class="proposal-content"><p class="meta">One quotation becomes a separate row in the unified supplier master. Supplier-level values are labeled separately from quotation evidence.</p>${!p.schema_current?'<div class="alert alert-warning"><span>This extraction used an older database schema. Reanalyze it to check every current quotation field.</span></div>':''}<div class="row"><a class="btn btn-sm btn-outline" href="#/proposals/${e(p.id)}">Open extraction summary</a>${!p.schema_current?`<button class="btn btn-sm btn-warning" data-reanalyze="${e(p.id)}">Reanalyze with current fields</button>`:''}</div><div class="carousel"><table class="table table-sm"><thead><tr><th>Quotation field</th><th>Extracted value and confidence</th><th>Status, reason and evidence</th></tr></thead><tbody>${detailRows}</tbody></table></div>${p.issues?.length?p.issues.map(i=>`<p class="proposal-issues">${e(i)}</p>`).join(''):''}${attachedDrafts.length?`<section class="proposal-drafts"><h4>Supplier clarification drafts</h4>${attachedDrafts.map(d=>`<article class="workspace-gap row spread"><div><span class="badge badge-sm ${d.draft_type==='supplier_confirmation'?'badge-warning':'badge-error'}">${e(d.draft_type==='supplier_confirmation'?'Supplier confirmation':'Missing information')}</span><p>${e(d.subject)} · ${e(d.recipient)}</p></div><a class="btn btn-sm btn-outline" href="#/email-draft/${e(d.id)}">Review draft</a></article>`).join('')}<p class="meta">Drafts are saved locally. Sending requires your approval and explicit send action.</p></section>`:''}<div class="row">${p.status==='ready_for_approval'?`<button class="btn btn-sm btn-primary" data-proposal="${e(p.id)}" data-decision="approve">Approve record</button>`:''}${p.status==='approved'?`<button class="btn btn-sm btn-primary" data-proposal="${e(p.id)}" data-decision="import">Import approved record</button>`:''}${!['imported','rejected'].includes(p.status)?`<button class="btn btn-sm btn-ghost" data-proposal="${e(p.id)}" data-decision="reject">Reject quotation record</button>`:''}${p.status==='approved'?'<span class="meta">Approval is complete; import is still required.</span>':''}${p.status==='imported'?'<span class="meta">Imported into the single supplier master.</span>':''}</div></div></details>`;
+        const attachedDrafts=drafts.filter(d=>d.destination_proposal_id===p.id&&d.status!=='cancelled'&&d.resolution_status!=='solved');
+        return `<details class="proposal-item"><summary><span class="proposal-destination"><strong>${e(p.database_name||'Supplier Directory')}</strong><small>${Object.values(p.values||{}).filter(v=>v!==null&&v!==undefined&&v!=='').length} values · ${(p.uncertain||[]).length} uncertain · ${(p.missing||[]).length} missing</small></span><span class="badge badge-sm ${proposalTone(p.status)}">${e(proposalStatus(p.status))}</span><span class="proposal-expand">Review fields</span></summary><div class="proposal-content"><p class="meta">One quotation becomes a separate row in the unified supplier directory. Supplier-level values are labeled separately from quotation evidence.</p>${!p.schema_current && p.status!=='imported'?'<div class="alert alert-warning"><span>This extraction used an older database schema. Reanalyze it to check every current quotation field.</span></div>':''}<div class="row"><a class="btn btn-sm btn-outline" href="#/proposals/${e(p.id)}">Open extraction summary</a>${!p.schema_current && p.status!=='imported'?`<button class="btn btn-sm btn-warning" data-reanalyze="${e(p.id)}">Reanalyze with current fields</button>`:''}</div><div class="carousel"><table class="table table-sm"><thead><tr><th>Quotation field</th><th>Extracted value and confidence</th><th>Status, reason and evidence</th></tr></thead><tbody>${detailRows}</tbody></table></div>${p.issues?.length?p.issues.map(i=>`<p class="proposal-issues">${e(i)}</p>`).join(''):''}${attachedDrafts.length?`<section class="proposal-drafts"><h4>Supplier clarification drafts</h4>${attachedDrafts.map(d=>`<article class="workspace-gap row spread"><div><span class="badge badge-sm ${d.draft_type==='supplier_confirmation'?'badge-warning':'badge-error'}">${e(d.draft_type==='supplier_confirmation'?'Supplier confirmation':'Missing information')}</span><p>${e(d.subject)} · ${e(d.recipient)}</p></div><a class="btn btn-sm btn-outline" href="#/email-draft/${e(d.id)}">Review draft</a></article>`).join('')}<p class="meta">Drafts are saved locally. Sending requires your approval and explicit send action.</p></section>`:''}<div class="row">${p.status==='ready_for_approval'?`<button class="btn btn-sm btn-primary" data-proposal="${e(p.id)}" data-decision="approve">Approve record</button>`:''}${p.status==='approved'?`<button class="btn btn-sm btn-primary" data-proposal="${e(p.id)}" data-decision="import">Import approved record</button>`:''}${!['imported','rejected'].includes(p.status)?`<button class="btn btn-sm btn-ghost" data-proposal="${e(p.id)}" data-decision="reject">Reject quotation record</button>`:''}${p.status==='approved'?'<span class="meta">Approval is complete; import is still required.</span>':''}${p.status==='imported'?'<span class="meta">Imported into the single supplier directory.</span>':''}</div></div></details>`;
       }).join('')}</section>`}).join('')}</div></div>
     </details>`:'';
     const localPending=localDrafts.filter(d=>['draft','approved'].includes(d.status) && !drafts.some(t=>t.clarification_turn_id===d.id)).length;
@@ -66,23 +67,44 @@ window.WorkspacePages = (() => {
     const query = new URLSearchParams(location.hash.split('?')[1] || '');
     let activeFilter = query.get('filter') === 'attention' ? 'attention' : saved?.active || 'all';
     let quickFilter = query.get('filter') === 'attention' ? 'attention' : saved?.quick || 'all';
-    const metrics = [['Received',rows.length],['Ready for review',reviewCount],
+    const lang=document.documentElement.lang;
+    const copy=(en,az,ru)=>lang==='az'?az:lang==='ru'?ru:en;
+    const paths={
+      tray:'M12 2v13m-5-5 5 5 5-5M3 13v7h18v-7',
+      file:'M14 2H5v20h14V7l-5-5v6h5',
+      review:'M14 2H4v20h10M14 2v6h6l-6-6M17 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0m-1 3 4 3',
+      clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+      db:'M3 5a9 3 0 1 0 18 0 9 3 0 1 0-18 0v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0',
+      mail:'M2 4h20v16H2zM2 5l10 8L22 5',
+      eye:'M2 12Q12-3 22 12 12 27 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+      search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
+      tag:'M3 3h9l10 10-9 9L3 12ZM8 8h.1',
+      sort:'M5 3v17m-3-3 3 3 3-3M10 5h12M10 10h9m-9 5h5',
+      truck:'M2 5h12v12H2zM14 9h4l4 5v3h-8M8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0m12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0'
+    };
+    const icon=k=>`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`;
+    const today=workDay(new Date());
+    const fromDay=new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10);
+    const recent=rows.filter(r=>{const day=workDay(r.created_at);return day>=fromDay&&day<=today;});
+    const metrics = [['Received',recent.length],['Ready for review',reviewCount],
       ['Awaiting reply',drafts.filter(d=>d.status==='sent'&&d.resolution_status==='awaiting_reply').length],
       ['Imported',importedCount]];
-    const summary = archived ? '' : `<section class="workspace-metrics" aria-label="Quotation workload">${metrics.map(([label,value])=>`
-      <div class="card card-border stat"><div class="stat-title">${label}</div><div class="stat-value">${value}</div></div>`).join('')}</section>`;
+    const summary = archived ? '' : `<section class="workspace-metrics" aria-label="Quotation workload">${metrics.map(([label,value],i)=>`
+      <div class="card card-border stat"><div class="stat-title">${icon(['tray','review','clock','db'][i])}<span>${label}</span>${i?'':`<small>${copy('Last 7 days','Son 7 gün','За 7 дней')}</small>`}</div><div class="stat-value">${value}</div></div>`).join('')}</section>`;
     const filterTab=(key,title,count,tone)=>`<button type="button" class="tab quote-filter-tab ${key==='all'?'tab-active':''}" role="tab" aria-selected="${key==='all'}" aria-controls="quote-table-panel" data-quote-filter="${key}"><span>${title}</span><span class="badge badge-sm ${key==='all'?'badge-primary':tone}">${count}</span></button>`;
     const actionItem=(key,title,count,description,filter,href,tone)=>count?`<button class="btn btn-sm attention-item ${tone}" data-quick-filter="${filter}" ${href?`data-action-href="${href}"`:''}><span class="attention-copy"><strong>${title}</strong><small>${description}</small></span><span class="badge badge-sm">${count}</span></button>`:'';
-    frame(`${!archived?`<header class="quote-page-head"><div class="quote-page-actions"><a class="btn btn-outline" href="#/drafts" aria-label="Open clarification drafts">Drafts <span class="badge badge-sm badge-ghost">${draftCount}</span></a><a class="btn btn-primary" href="#/inbox">Open Mailbox <span aria-hidden="true">→</span></a></div></header>
+    frame(`${!archived?`<nav class="q-crumb"><a href="#/">Dashboard</a> / <span>${copy('Procurement','Satınalma','Закупки')}</span> / <b>Quotations</b></nav>
+      <header class="quote-page-head"><div><div class="q-heading"><h1>Quotations</h1><span class="badge">${rows.length} ${copy(rows.length===1?'quote':'quotes','təklif','предл.')}</span></div><p>${e(document.getElementById('page-guide').textContent)}</p></div><div class="quote-page-actions"><a class="btn btn-outline" href="#/drafts" aria-label="Open clarification drafts">${icon("file")}<span>Drafts</span> <span class="badge badge-sm badge-ghost">${draftCount}</span></a><a class="btn btn-primary" href="#/inbox">${icon("mail")}<span>Open Mailbox</span> <span aria-hidden="true">→</span></a></div></header>
       ${summary}<section class="quote-filter-section" aria-label="Quotation status filters"><div class="tabs tabs-box quote-filter-tabs" role="tablist" aria-label="Filter quotations">${filterTab('all','All',rows.length,'badge-ghost')}${filterTab('attention','Needs Attention',attentionRows.length,'badge-warning')}${filterTab('processing','Processing',processingCount,'badge-info')}${filterTab('imported','Imported',importedCount,'badge-success')}</div></section>
       ${attentionCount?`<details class="collapse collapse-arrow action-summary"><summary class="collapse-title action-summary-title"><span><strong>Action required</strong><small>Only items that need your input</small></span><span class="badge badge-warning">${attentionCount}</span></summary><div class="collapse-content"><div class="attention-list">${actionItem('review','Ready for quotation review',reviewCount,'Check extracted details before approval','review',null,'primary')}${actionItem('gaps','Information or evidence to resolve',rows.filter(r=>r.conflicts.length||r.missing.length).length,'Some quotation details need attention','gaps',null,'warning')}${actionItem('proposals','Database records awaiting approval',readyProposalCount,'Review each matched destination','proposals',null,'info')}${actionItem('proposal-import','Approved records to import',approvedProposalCount,'Approval is complete; import is a separate step','proposals',null,'info')}${actionItem('drafts','Supplier replies or drafts',draftCount,'Review correspondence before sending','drafts','#/drafts','info')}${actionItem('replies','Replies to link',replyCount,'Match each supplier reply to its quotation','replies','#/inbox','warning')}</div></div></details>`:''}${proposalHTML}`:''}
-      <section class="card card-border card-body quote-results"><div class="quote-list-head"><div><h3>${archived?'Archived quotations':'Quotation inbox'}</h3><p id="quote-result-count" role="status"></p><p>${archived?'Preserved sources, correspondence, and decisions.':'Search and filter your received freight offers.'}</p></div><div class="quote-controls"><input id="quote-search" class="input input-bordered input-sm" type="search" aria-label="Search quotations" placeholder="Search supplier, route or reference"><select id="stage-filter" class="select select-bordered select-sm" aria-label="Processing status"><option value="">All statuses</option>${[...new Set(rows.map(r=>r.stage))].map(s=>`<option value="${e(s)}">${e(s)}</option>`).join('')}</select><select id="quote-sort" class="select select-bordered select-sm" aria-label="Sort quotations"><option value="received">Newest received</option><option value="supplier">Supplier</option><option value="lane">Route</option></select></div></div>
+      <section class="card card-border card-body quote-results"><div class="quote-list-head"><div><h3>${archived?'Archived quotations':copy('Received quotations','Alınan təkliflər','Полученные предложения')}</h3><p id="quote-result-count" role="status"></p><p>${archived?'Preserved sources, correspondence, and decisions.':'Search and filter your received freight offers.'}</p></div><div class="quote-controls"><input id="quote-search" class="input input-bordered input-sm" type="search" aria-label="Search quotations" placeholder="Search supplier, route or reference"><select id="stage-filter" class="select select-bordered select-sm" aria-label="Processing status"><option value="">All statuses</option>${[...new Set(rows.map(r=>r.stage))].map(s=>`<option value="${e(s)}">${e(s)}</option>`).join('')}</select><select id="quote-sort" class="select select-bordered select-sm" aria-label="Sort quotations"><option value="received">Newest received</option><option value="supplier">Supplier</option><option value="lane">Route</option></select></div></div>
       <div id="quote-table-panel" class="carousel quotation-table-wrap" role="region" aria-label="Quotation results" tabindex="0"><table class="table table-zebra quotation-table"><thead><tr><th scope="col">Supplier / reference</th><th scope="col">Freight route</th><th scope="col">Quotation price</th><th scope="col">Received</th><th scope="col">Completeness</th><th scope="col">Processing stage</th><th scope="col">Next action</th></tr></thead><tbody id="quote-rows"></tbody></table></div><div id="quote-mobile-list" class="quote-mobile-list" aria-label="Quotation cards"></div>
       <div id="quote-empty" class="alert alert-info" hidden><span>${rows.length?'No quotations match these filters.':archived?'No archived quotations.':'No quotations received yet.'}</span>
         ${rows.length?'<button type="button" class="btn btn-outline" id="clear-quote-filters" data-reviewer-allowed>Clear filters</button>':archived?'':'<a class="btn btn-outline" href="#/inbox">Open Mailbox</a>'}</div></section>
 `);
 
-    root().querySelectorAll('[data-proposal]').forEach(button=>button.onclick=()=>run(button,async()=>{await request(`/api/destination-proposals/${encodeURIComponent(button.dataset.proposal)}/${button.dataset.decision}`,{});await list(archived);}));
+    root().querySelectorAll('[data-proposal]').forEach(button=>button.onclick=()=>run(button,async()=>{
+await request(`/api/destination-proposals/${encodeURIComponent(button.dataset.proposal)}/${button.dataset.decision}`,{});await list(archived);}));
     root().querySelectorAll('[data-reanalyze]').forEach(button=>button.onclick=()=>run(button,async()=>{
       const started=await request(`/api/destination-proposals/${encodeURIComponent(button.dataset.reanalyze)}/reanalyze`,{});
       let job=started.job;
@@ -100,35 +122,55 @@ window.WorkspacePages = (() => {
     const searchField=document.getElementById('quote-search');
     const stageField=document.getElementById('stage-filter');
     const sortField=document.getElementById('quote-sort');
+    const dayFilter=document.createElement("input");
+    dayFilter.type="date";dayFilter.className="input";dayFilter.setAttribute("aria-label","Received date");
+    dayFilter.value=saved?.day||"";
+    const modeFilter=document.createElement("select");
+    modeFilter.className="select";modeFilter.setAttribute("aria-label","Transport mode");
+    const proposalMap=new Map(proposals.map(p=>[p.id,p.values||{}]));
+    const mode=r=>proposalMap.get(r.proposal_id)?.Transport_Mode||r.mode||"";
+    modeFilter.add(new Option("All modes",""));
+    for(const value of new Set(rows.map(mode).filter(Boolean)))modeFilter.add(new Option(value,value));
+    modeFilter.value=saved?.mode||"";
+    const filters=document.createElement("div");filters.className="analytics-actions";
+    filters.append(modeFilter,dayFilter);
+    root().querySelector(".quote-list-head").after(filters);
+    if(!archived){
+      root().querySelector('.proposal-workspace-summary')?.insertAdjacentHTML('afterbegin',icon('db'));
+      for(const [field,glyph] of [[searchField,'search'],[stageField,'tag'],[sortField,'sort'],[modeFilter,'truck']]){
+        const wrap=document.createElement('div');wrap.className='q-field';
+        field.before(wrap);wrap.innerHTML=icon(glyph);wrap.append(field);
+      }
+    }
     searchField.value=query.get('q') ?? saved?.search ?? '';
     stageField.value=saved?.stage || '';
     sortField.value=saved?.sort || 'received';
     const render=()=>{const search=searchField.value.toLowerCase(), stage=stageField.value;
-      quoteFilters.set(archived,{search:searchField.value,stage,sort:sortField.value,active:activeFilter,quick:quickFilter});
+      quoteFilters.set(archived,{search:searchField.value,stage,mode:modeFilter.value,day:dayFilter.value,sort:sortField.value,active:activeFilter,quick:quickFilter});
 
-      const visible=rows.filter(r=>(!stage||r.stage===stage)&&[r.supplier,r.origin,r.destination,r.quote_reference,r.currency].join(' ').toLowerCase().includes(search)&&matchesQuickFilter(r,quickFilter));
+      const visible=rows.filter(r=>(!dayFilter.value||workDay(r.created_at)===dayFilter.value)&&(!modeFilter.value||mode(r)===modeFilter.value)&&(!stage||r.stage===stage)&&[r.supplier,r.origin,r.destination,r.quote_reference,r.currency,proposalMap.get(r.proposal_id)?.RFQ,proposalMap.get(r.proposal_id)?.Quotation_Reference,r.sender].join(' ').toLowerCase().includes(search)&&matchesQuickFilter(r,quickFilter));
       const sort=document.getElementById('quote-sort').value;visible.sort((a,b)=>sort==='received'?b.created_at.localeCompare(a.created_at):String(sort==='supplier'?a.supplier:a.origin+' '+a.destination).localeCompare(String(sort==='supplier'?b.supplier:b.origin+' '+b.destination)));
       const table=document.getElementById('quote-rows');table.innerHTML=visible.map(r=>quoteRow(r,archived)).join('');
       table.querySelectorAll('[data-open-quote]').forEach(row=>{row.addEventListener('click',event=>{if(event.target.closest('a,button'))return;location.hash=row.dataset.openQuote;});row.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();location.hash=row.dataset.openQuote;}});});
       document.getElementById('quote-mobile-list').innerHTML=visible.map(r=>quoteCard(r,archived)).join('');
       document.getElementById('quote-result-count').textContent=`${visible.length} of ${rows.length} quotations`;
       document.getElementById('quote-empty').hidden=!!visible.length;};
-    function matchesQuickFilter(r,filter){if(filter==='all'||filter==='proposals'||filter==='drafts'||filter==='replies')return true;if(filter==='attention')return !!(r.can_approve||r.conflicts.length||r.missing.length||['Reading failed','Needs review','Confirm document type'].includes(r.stage));if(filter==='processing')return r.record_type==='intake'&&['Reading','Received'].includes(r.stage);if(filter==='imported')return r.review_status==='imported';if(filter==='review')return !!r.can_approve;if(filter==='gaps')return !!(r.conflicts.length||r.missing.length);return true;}
+    function matchesQuickFilter(r,filter){if(filter==='all'||filter==='proposals'||filter==='drafts'||filter==='replies')return true;if(filter==='attention')return !!(r.can_approve||r.conflicts.length||r.missing.length||['Reading failed','Needs review','Confirm document type','Confirm supplier'].includes(r.stage));if(filter==='processing')return r.record_type==='intake'&&['Reading','Received'].includes(r.stage);if(filter==='imported')return r.review_status==='imported';if(filter==='review')return !!r.can_approve;if(filter==='gaps')return !!(r.conflicts.length||r.missing.length);return true;}
     function isParsing(r){return r.record_type==='intake'&&['Received','Reading'].includes(r.stage);}
     function pendingValue(r,label,fields=[]){if(r.record_type==='intake'&&r.proposal_id&&fields.some(name=>r.missing.includes(name)))return `<span class="badge badge-error badge-outline">Missing from quotation</span>`;if(r.record_type==='intake'&&r.stage==='Reading')return `<span class="badge badge-info badge-outline quote-parsing quote-pulse"><span class="loading loading-dots loading-xs" aria-hidden="true"></span><span>AI parsing in progress</span></span>`;if(r.record_type==='intake'&&r.stage==='Received')return `<span class="badge badge-info badge-outline quote-parsing">Queued for AI analysis</span>`;return `<span class="meta">${label}</span>`;}
-    function prettyStage(r){if(r.stage==='Received')return ['Queued for AI analysis','badge-info badge-outline'];if(r.stage==='Reading')return ['AI parsing in progress','badge-info'];if(r.stage==='Reading failed')return ['Parsing needs attention','badge-error'];if(r.stage==='Ready for review')return ['Ready for review','badge-success'];if(r.stage==='Imported')return ['Imported','badge-success'];if(r.stage==='Approved')return ['Approved · awaiting import','badge-primary'];if(r.stage==='Missing information')return ['Required information missing','badge-error'];if(r.stage==='Resolve conflicts')return ['Supplier confirmation needed','badge-warning'];if(r.stage==='Needs review'||r.stage==='Confirm document type')return ['Needs review','badge-warning'];if(r.stage==='Analysis complete')return ['Analysis complete','badge-info'];if(r.stage==='Rejected')return ['Rejected','badge-ghost'];return [label(r.stage||'Status unavailable'),'badge-ghost'];}
-    function money(r){return r.base_price==null?pendingValue(r,'Price not identified',['Quoted_Price']): `<span class="quote-money">${r.currency?`<span class="meta">${e(r.currency)}</span> `:''}<strong>${e(r.base_price)}</strong>${r.details?.pricing_unit?` <small>/ ${e(label(r.details.pricing_unit))}</small>`:''}</span>`;}
+    function prettyStage(r){if(r.stage==='Not selected')return [copy('Not selected','Seçilməyib','Не выбрано'),'badge-ghost'];if(r.stage==='Confirm supplier')return ['Confirm supplier','badge-warning'];if(r.stage==='Received')return ['Queued for AI analysis','badge-info badge-outline'];if(r.stage==='Reading')return ['AI parsing in progress','badge-info'];if(r.stage==='Reading failed')return ['Parsing needs attention','badge-error'];if(r.stage==='Ready for review')return ['Ready for review','badge-success'];if(r.stage==='Imported')return ['Imported','badge-success'];if(r.stage==='Approved')return ['Approved · awaiting import','badge-primary'];if(r.stage==='Missing information')return ['Required information missing','badge-error'];if(r.stage==='Resolve conflicts')return ['Supplier confirmation needed','badge-warning'];if(r.stage==='Needs review'||r.stage==='Confirm document type')return ['Needs review','badge-warning'];if(r.stage==='Analysis complete')return ['Analysis complete','badge-info'];if(r.stage==='Rejected')return ['Rejected','badge-ghost'];return [label(r.stage||'Status unavailable'),'badge-ghost'];}
+    function money(r){return r.base_price==null?pendingValue(r,'Price not identified',['Quoted_Price']): `<span class="quote-money">${r.currency?`<span class="meta">${e(r.currency)}</span> `:''}<strong>${!archived&&/^\d+(\.\d{1,2})?$/.test(r.base_price)?e(String(r.base_price).split('.')[0].replace(/\B(?=(\d{3})+(?!\d))/g,','))+'.'+(String(r.base_price).split('.')[1]||'').padEnd(2,'0'):e(r.base_price)}</strong>${r.details?.pricing_unit?` <small>/ ${e(label(r.details.pricing_unit))}</small>`:''}</span>`;}
     function routeValue(r){return r.origin&&r.destination?`<span class="quote-route">${e(r.origin)} <span aria-hidden="true">→</span> ${e(r.destination)}</span>`:pendingValue(r,'Route not identified',['Origin_City','Origin_Country','Destination_City','Destination_Country']);}
     function reviewerAction(r,isArchived){return window.freightSession?.role==='reviewer'?'View details':isArchived?'Inspect':r.can_import?'Import':r.can_approve?'Review quotation':'View details';}
     function quoteRow(r,isArchived){
       const id=r.record_type==='intake'?null:r.id, sourceId=r.record_type==='intake'?r.id:null;
       const openTarget=r.proposal_id?`#/proposals/${e(r.proposal_id)}`:id?`#/quotations/${e(id)}`:null;
-      const supplier=r.supplier||'Supplier not identified yet', ref=r.record_type==='intake'?'Quotation document':r.quote_reference||'Reference not available';
+      const supplier=r.supplier||'Supplier not identified yet', ref=[proposalMap.get(r.proposal_id)?.Quotation_Reference||r.quote_reference,proposalMap.get(r.proposal_id)?.RFQ, r.sender].filter(Boolean).join(' · ')||'Quotation document';
       const [stage,tone]=prettyStage(r), reading=r.record_type==='intake'&&r.stage==='Reading';
       const complete=r.required===null?'<span class="meta">Completeness available after analysis</span>':`<div class="quote-complete"><progress class="progress progress-primary" max="${Math.max(1,r.required)}" value="${r.filled}" aria-label="Required quotation details identified"></progress><span class="quote-completeness">${r.filled} of ${r.required} details identified</span></div>`;
-      const next=r.proposal_id?`<div class="quote-next-action"><a class="btn btn-sm btn-outline" href="#/proposals/${e(r.proposal_id)}">View extraction summary</a>${reading?'<span class="meta">AI is reading</span>':''}</div>`:sourceId?`<div class="quote-next-action"><span class="meta">${reading?'Analysis runs automatically':r.stage==='Received'?'Waiting for AI analysis':e(stage)}</span><a class="link link-primary" href="#/documents/${e(sourceId)}" aria-label="View parsed source for ${e(supplier)}">View parsed source</a></div>`:link(r.id,reviewerAction(r,isArchived));
-      const received=r.created_at?e(new Date(r.created_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})):'—';
-      return `<tr ${openTarget?`tabindex="0" role="link" aria-label="Open extraction summary for ${e(supplier)}" data-open-quote="${openTarget}" class="quotation-row"`:''}><td><strong>${e(supplier)}</strong><div class="meta quote-ref" title="${e(r.quote_reference||'')}">${e(ref)}</div></td><td>${routeValue(r)}</td><td>${money(r)}</td><td>${received}</td><td>${complete}</td><td><span class="badge badge-sm ${tone} ${reading?'quote-pulse':''}">${reading?'<span class="loading loading-dots loading-xs" aria-hidden="true"></span>':''}${e(stage)}</span>${isArchived?`<div class="meta">${e(r.disposition_reason||r.review_notes||'')}</div>`:''}</td><td>${next}</td></tr>`;
+      const next=r.proposal_id?`<div class="quote-next-action"><a class="btn btn-sm btn-outline" href="#/proposals/${e(r.proposal_id)}">${isArchived?'':icon('eye')}<span>View extraction summary</span></a>${reading?'<span class="meta">AI is reading</span>':''}</div>`:sourceId?`<div class="quote-next-action"><span class="meta">${reading?'Analysis runs automatically':r.stage==='Received'?'Waiting for AI analysis':e(stage)}</span><a class="link link-primary" href="#/documents/${e(sourceId)}" aria-label="View parsed source for ${e(supplier)}">View parsed source</a></div>`:link(r.id,reviewerAction(r,isArchived));
+      const received=e(mailTime(r.created_at));
+      return `<tr ${openTarget?`tabindex="0" role="link" aria-label="Open extraction summary for ${e(supplier)}" data-open-quote="${openTarget}" class="quotation-row"`:''}><td>${isArchived?'':`<span class="q-avatar" aria-hidden="true">${e(supplier.slice(0,1).toUpperCase())}</span>`}<strong>${e(supplier)}</strong><div class="meta quote-ref" title="${e(r.quote_reference||'')}">${e(ref)}</div></td><td>${routeValue(r)}</td><td>${money(r)}</td><td>${received}</td><td>${complete}</td><td><span class="badge badge-sm ${tone} ${reading?'quote-pulse':''}">${reading?'<span class="loading loading-dots loading-xs" aria-hidden="true"></span>':''}${e(stage)}</span>${isArchived?`<div class="meta">${e(r.disposition_reason||r.review_notes||'')}</div>`:''}</td><td>${next}</td></tr>`;
     }
     function quoteCard(r,isArchived){
       const [stage,tone]=prettyStage(r),reading=r.record_type==='intake'&&r.stage==='Reading';
@@ -137,6 +179,7 @@ window.WorkspacePages = (() => {
       return `<article class="card quote-mobile-item"><div class="card-body"><div class="quote-mobile-heading"><div><strong>${e(r.supplier||'Supplier not identified yet')}</strong><div class="meta">${e(r.record_type==='intake'?'Quotation document':r.quote_reference||'Reference not available')}</div></div><span class="badge badge-sm ${tone} ${reading?'quote-pulse':''}">${reading?'<span class="loading loading-dots loading-xs" aria-hidden="true"></span>':''}${e(stage)}</span></div><p>${routeValue(r)}</p><div class="quote-mobile-meta"><span>${money(r)}</span><span>${r.created_at?e(new Date(r.created_at).toLocaleDateString()):'—'}</span></div><div class="quote-mobile-footer">${completeMobile(r)}${action}</div></div></article>`;
     }
     function completeMobile(r){return r.required===null?'<span class="meta">Completeness after analysis</span>':`<span class="meta">${r.filled} / ${r.required} details identified</span>`;}
+    modeFilter.onchange=dayFilter.onchange=render;
     document.getElementById('quote-search').oninput=render; document.getElementById('stage-filter').onchange=render;document.getElementById('quote-sort').onchange=render;
     const filterTabs=[...root().querySelectorAll('[data-quote-filter]')];
     const tabTone={all:'badge-ghost',attention:'badge-warning',processing:'badge-info',imported:'badge-success'};
@@ -146,7 +189,7 @@ window.WorkspacePages = (() => {
     root().querySelector('[role="tablist"]')?.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const current=filterTabs.indexOf(document.activeElement);const index=event.key==='Home'?0:event.key==='End'?filterTabs.length-1:(current+(event.key==='ArrowRight'?1:-1)+filterTabs.length)%filterTabs.length;filterTabs[index].focus();selectFilter(filterTabs[index].dataset.quoteFilter,false);});
     root().querySelectorAll('[data-quick-filter]').forEach(button=>button.onclick=()=>{if(button.dataset.actionHref){location.hash=button.dataset.actionHref;return;}if(button.dataset.quickFilter==='proposals'){const box=document.getElementById('proposal-workspace');if(box){box.open=true;box.scrollIntoView({behavior:'smooth',block:'center'});}document.querySelector('.proposal-item:not([open])')?.setAttribute('open','');return;}const filter=button.dataset.quickFilter;activeFilter=['review','gaps'].includes(filter)?'attention':filter;quickFilter=filter;syncFilterTabs(activeFilter);render();document.querySelector('.quote-list-head')?.scrollIntoView({behavior:'smooth',block:'start'});});
     document.getElementById('clear-quote-filters')?.addEventListener('click',()=>{
-      searchField.value='';
+      dayFilter.value=modeFilter.value=searchField.value='';
       stageField.value='';
       sortField.value='received';
       selectFilter('all',false);
@@ -164,11 +207,12 @@ window.WorkspacePages = (() => {
       request(`/api/destination-proposals/${encodeURIComponent(id)}`),
       request('/api/supplier-email-drafts'),
     ]);
+    const match=p.supplier_match;
     const values=p.values||{},missing=p.missing||[],uncertain=p.uncertain||[];
-    const statusLabel=({ready_for_approval:'Ready for your approval',approved:'Approved · awaiting import',imported:'Imported successfully',rejected:'Rejected',needs_information:'Information needed',failed:'Analysis failed'}[p.status]||label(p.status||'Status unavailable'));
+    const statusLabel=match?.status==='conflict' && p.status==='needs_information'?'Confirm supplier':({ready_for_approval:'Ready for your approval',approved:'Approved · awaiting import',imported:'Imported successfully',rejected:'Rejected',needs_information:'Information needed',failed:'Analysis failed'}[p.status]||label(p.status||'Status unavailable'));
     const statusTone=p.status==='imported'?'badge-success':p.status==='approved'?'badge-info':p.status==='ready_for_approval'?'badge-warning':p.status==='needs_information'?'badge-error':p.status==='failed'?'badge-error':'badge-ghost';
     const tone=(status,hasValue)=>status==='supplier_master'&&!hasValue?'badge-neutral':({high_confidence:'badge-success',uncertain:'badge-warning',missing:'badge-error',not_applicable:'badge-ghost',supplier_master:'badge-info',system_metadata:'badge-ghost'}[status]||'badge-neutral');
-    const statusText=(status,hasValue)=>status==='supplier_master'?(hasValue?'Supplier master · context only':'Supplier master · not stated'):({high_confidence:'Green · found with evidence',uncertain:'Yellow · needs confirmation',missing:'Red · required information not stated',not_applicable:'Not applicable',system_metadata:'System generated',not_stated:'Not stated · optional'}[status]||'Not stated · optional');
+    const statusText=(status,hasValue)=>status==='supplier_master'?(hasValue?'Supplier directory · context only':'Supplier directory · not stated'):({high_confidence:'Green · found with evidence',uncertain:'Yellow · needs confirmation',missing:'Red · required information not stated',not_applicable:'Not applicable',system_metadata:'System generated',not_stated:'Not stated · optional'}[status]||'Not stated · optional');
     const evidenceByField = new Map();
     const fields=(p.schema||[]).filter(f=>f.scope!=='system').map(f=>{
       const name=f.name,raw=values[name],status=p.field_status?.[name]|| (missing.includes(name)?'missing':uncertain.includes(name)?'uncertain':raw!=null&&raw!==''?'high_confidence':'not_stated');
@@ -181,7 +225,7 @@ window.WorkspacePages = (() => {
       if(evidence) evidenceByField.set(name,{evidence, label:f.label||name.replaceAll('_',' '), evidenceLabel});
       return `<tr><th scope="row"><strong>${e(f.label||name.replaceAll('_',' '))}</strong>${f.required?' <span class="badge badge-xs badge-error">Required</span>':''}</th><td>${e(value)}${score!=null&&['high_confidence','uncertain'].includes(status)?` <span class="badge badge-sm badge-outline">${Math.round(Number(score)*100)}% confidence</span>`:''}</td><td><span class="badge badge-sm ${tone(status,hasValue)}">${e(statusText(status,hasValue))}</span>${reason?`<p class="meta">${e(reason)}</p>`:''}${evidence?`<button class="btn btn-ghost btn-sm evidence-link" type="button" data-evidence-field="${e(name)}" data-reviewer-allowed aria-controls="proposal-evidence" aria-pressed="false">${evidenceLabel}</button>`:status==='missing'?'<p class="meta">A supplier clarification draft should be available below.</p>':''}</td></tr>`;
     }).join('');
-    const attached=drafts.filter(d=>d.destination_proposal_id===p.id&&d.status!=='cancelled');
+    const attached=drafts.filter(d=>d.destination_proposal_id===p.id&&d.status!=='cancelled'&&d.resolution_status!=='solved');
     const fieldLabels=new Map((p.schema||[]).map(field=>[field.name,field.label||field.name.replaceAll('_',' ')]));
     const replies=(p.reply_history||[]).map(reply=>{
       const updated=(reply.updated_fields||[]).map(name=>fieldLabels.get(name)||name.replaceAll('_',' '));
@@ -197,20 +241,134 @@ window.WorkspacePages = (() => {
       const latest=job.result?.proposals?.[0];if(!latest?.id)throw Error('Analysis finished, but no supplier database matched this quotation.');
       location.hash=`#/proposals/${encodeURIComponent(latest.id)}`;
     });
-    heading('Extraction summary',`${p.database_name||'Supplier Master Database'} · ${p.source_name||'Quotation source'}`);
-    frame(`<div class="workspace-toolbar detail-toolbar"><a class="btn btn-ghost btn-sm" href="#/quotations">← Back to quotations</a><span class="badge ${statusTone}">${e(statusLabel)}</span></div>
-      ${!p.schema_current?`<div class="alert alert-warning"><span>This proposal was extracted with an older supplier database schema, so its results may omit current fields.</span><button class="btn btn-sm btn-warning" id="reanalyze-proposal">Reanalyze with current fields</button></div>`:''}
-      <section class="card proposal-summary-card"><div class="card-body"><p class="quote-kicker">QUOTATION SUMMARY</p><h2 class="card-title">${e(title)}</h2><p>${e(route.trim()==='→'?'Route not identified':route)}</p><p class="meta">Source: ${e(p.source_name||'Email attachment')} · Destination: ${e(p.database_name||'Supplier Master Database')}</p><div class="stats stats-vertical proposal-summary-stats"><div class="stat"><div class="stat-title">Required details found</div><div class="stat-value">${(p.schema||[]).filter(f=>f.required).length-missing.length} / ${(p.schema||[]).filter(f=>f.required).length}</div></div><div class="stat"><div class="stat-title">Missing</div><div class="stat-value ${missing.length?'text-error':'text-success'}">${missing.length}</div></div><div class="stat"><div class="stat-title">Needs confirmation</div><div class="stat-value ${uncertain.length?'text-warning':'text-success'}">${uncertain.length}</div></div></div></div></section>
-      ${p.issues?.length?`<div class="alert alert-warning"><div><strong>Analysis notes</strong>${p.issues.map(note=>`<p>${e(note)}</p>`).join('')}</div></div>`:''}
-      ${replies?`<section class="panel"><h2>Supplier reply history</h2>${replies}</section>`:''}
-      <section class="panel proposal-summary-fields"><div class="row spread"><div><h2>Extracted quotation details</h2><p class="meta">Green means supported by source evidence. Yellow needs supplier confirmation. Red means a required field was not stated.</p></div><span class="badge badge-outline">${fields?((p.schema||[]).filter(f=>f.scope!=='system').length):0} fields</span></div><div class="evidence-layout"><div class="table-scroll" role="region" aria-label="Extracted fields" tabindex="0"><table class="table table-zebra"><thead><tr><th>Field</th><th>Extracted value</th><th>Status and evidence</th></tr></thead><tbody>${fields}</tbody></table></div>
-      <aside class="card card-border card-body evidence-preview" id="proposal-evidence" aria-labelledby="proposal-evidence-title" tabindex="-1">
-        <h3 class="card-title" id="proposal-evidence-title">Source evidence</h3><p class="meta" id="proposal-evidence-origin">${e(p.source_name||'Quotation source')}</p>
-        <blockquote id="proposal-evidence-text" aria-live="polite">${evidenceByField.size?'Select a field’s evidence to see the original passage.':'Source excerpts are unavailable for this quotation.'}</blockquote>
-      </aside></div></section>
-      <section class="panel proposal-summary-drafts"><div class="row spread"><div><h2>Automatically prepared supplier drafts</h2><p class="meta">Drafts are saved locally; review and explicitly approve before sending.</p></div><a class="btn btn-sm btn-outline" href="#/drafts">All drafts</a></div>${attached.length?attached.map(d=>`<article class="workspace-gap row spread"><div><span class="badge badge-sm ${d.draft_type==='supplier_confirmation'?'badge-warning':'badge-error'}">${e(d.draft_type==='supplier_confirmation'?'Supplier confirmation':'Missing information')}</span><p><strong>${e(d.subject)}</strong></p><p class="meta">${d.resolution_status==='solved'?'<span class="badge badge-success">Solved</span>':d.resolution_status==='follow_up_required'?'<span class="badge badge-warning">Reply received · details still needed</span>':d.resolution_status==='awaiting_reply'?'<span class="badge badge-info">Sent · awaiting reply</span>':e(d.status)} · ${e(d.recipient)}</p></div><a class="btn btn-sm btn-primary" href="#/email-draft/${e(d.id)}">${d.status==='sent'?'View message':'Review draft'}</a></article>`).join(''):missing.length||uncertain.length?'<div class="alert alert-warning"><span>No email draft is attached yet. Check that Gmail is connected and the source email has a valid sender address, then reopen or reanalyze this proposal.</span></div>':'<div class="alert alert-success"><span>No supplier follow-up is needed for the fields currently marked required.</span></div>'}</section>
-      <section class="panel"><h2>Record decision</h2><p class="meta">Import is separate from approval. No record is written to the supplier database until you approve and import it.</p><div class="row">${p.status==='ready_for_approval'?`<button class="btn btn-primary" data-proposal="${e(p.id)}" data-decision="approve">Approve record</button>`:''}${p.status==='approved'?`<button class="btn btn-primary" data-proposal="${e(p.id)}" data-decision="import">Import approved record</button>`:''}${!['imported','rejected'].includes(p.status)?`<button class="btn btn-ghost" data-proposal="${e(p.id)}" data-decision="reject">Reject quotation record</button>`:''}${p.status==='imported'?'<span class="badge badge-success">Already imported</span>':''}</div></section>
-      ${p.previous_versions?.length?`<details class="panel"><summary>Earlier analysis versions (${p.previous_versions.length})</summary><ul class="list-disc">${p.previous_versions.map(v=>`<li>${e(v.created_at||'Earlier version')} · ${e(v.database_name||'Supplier database')} · ${e(v.status)}${v.schema_current?' · current schema':''}</li>`).join('')}</ul><p class="meta">Earlier versions are retained as history.</p></details>`:''}`);
+    const source=p.source||{};
+    const email=source.message_id && !window.freightSession.public_demo_mode ? await request('/api/gmail/messages/'+encodeURIComponent(source.message_id)).catch(()=>null) : null;
+    const required=p.schema.filter(f=>f.required&&f.scope!=='system');
+    const confirmed=f=>p.field_status?.[f.name]==='high_confidence' && !!p.evidence?.[f.name];
+    const facts=p.schema.filter(f=>f.scope!=='system' && (f.required||values[f.name]!=null||missing.includes(f.name)||uncertain.includes(f.name)));
+    const priority=['Supplier_Name','Quotation_Reference','Payment_Terms','Quotation_Valid_Until'];
+    facts.sort((a,b)=>(priority.includes(a.name)?priority.indexOf(a.name):4)-(priority.includes(b.name)?priority.indexOf(b.name):4));
+    const {icon}=Operations;
+    const fact=f=>{
+      const key=f.name, value=values[key], state=p.field_status?.[key];
+      const absent=missing.includes(key)||state==='missing';
+      const [tone,label]=absent?['bad','Missing']:uncertain.includes(key)||state==='uncertain'?['warn','Needs review']:
+        confirmed(f)?['good','Verified']:state==='not_applicable'?['muted','Not applicable']:state==='supplier_master'?['info','Directory']:['muted','Unverified'];
+      const display=e(value??'[Not stated]');
+      return `<div class="vr-fact"><dt>${e(fieldLabels.get(key))}</dt>
+         <dd>${evidenceByField.has(key)?`<button class="vr-value" type="button" data-reviewer-allowed data-evidence-field="${e(key)}" aria-pressed="false" aria-controls="proposal-evidence">${display}</button>`:display}</dd>
+         <dd><span class="vr-tag ${tone}">${label}</span>
+         ${key==='Supplier_Name'&&p.status==='needs_information'&&(absent||match?.status==='conflict')?`<button class="btn btn-outline" id="vr-confirm">Confirm supplier</button>`:''}</dd></div>`;
+    };
+    const costs=f=>/charge|fee|surcharge|total/i.test(f.name);
+    const groups=[['Route',/origin|destination|port|mode/i],['Cargo',/cargo|weight|equipment|volume|quantity/i],['Price',/price|currency|basis/i],['Charges',/charge|surcharge|fee/i],['Terms',/payment|delivery|valid|transit/i]];
+    const text=email?.body_text||source.text||'';
+    const firstGap=[...missing,...uncertain][0];
+    const supplierDraft=attached.find(d=>d.draft_type===(missing.includes('Supplier_Name')?'missing_information':'supplier_confirmation'));
+    const reference=values.Quotation_Reference||p.source_name;
+    heading(route.trim()==='→'?title:route, [title,reference].filter(Boolean).join(' · '));
+    const verified=required.filter(confirmed).length;
+    const percent=required.length?Math.round(100*verified/required.length):0;
+    const issueGroups=reviewIssues(p.issues||[]);
+    const download=`/api/documents/${encodeURIComponent(p.intake_id)}/source`;
+    const decision=(top=false)=>{
+      if(['imported','rejected','superseded'].includes(p.status))return `<span class="vr-tag muted">${e(statusLabel)}</span>`;
+      const ready=p.schema_current&&['ready_for_approval','approved'].includes(p.status);
+      const importing=p.status==='approved';
+      return `<button type="button" class="btn vr-reject" data-proposal="${e(p.id)}" data-decision="reject">${top?'Reject record':'Reject quotation record'}</button>
+        <button type="button" class="btn btn-primary" data-proposal="${e(p.id)}" data-decision="${importing?'import':'approve'}" ${ready?'':'disabled'}>${icon('check')}${importing?'Import approved record':'Approve &amp; Import'}</button>`;
+    };
+    const original=source.text||text;
+    frame(`<div class="vr verification">
+      <nav><a href="#/quotations">Quotations</a> / Received / ${e(reference)}</nav>
+      <header><div><div class="vr-tags"><h1>${e(reference)}</h1><span class="vr-tag ${['failed','needs_information'].includes(p.status)?'bad':p.status==='imported'?'good':'info'}">${icon('info')}${e(statusLabel)}</span></div><p>${e(p.source_name)}</p></div>
+      <div class="vr-actions">
+        ${source.message_id?`<a class="btn btn-outline" href="#/gmail/${encodeURIComponent(source.message_id)}">${icon('mail')}Open thread</a>`:''}
+        <a class="btn btn-outline" href="${download}" download>${icon('download')}Download source</a>
+        ${decision(true)}</div></header>
+      ${p.schema_current && p.status==='failed'?'<button class="btn btn-outline btn-sm" id="reanalyze-proposal">Reanalyze quotation</button>':''}
+      ${!p.schema_current && p.status!=='imported'?'<div class="alert alert-warning">Updated extraction available<button class="btn" id="reanalyze-proposal">Reanalyze with current fields</button></div>':''}
+      <div class="vr-columns">
+        <div class="vr-stack">
+          <section class="card"><h2>AI extraction health</h2>
+            <div class="vr-gauge"><div class="vr-ring" style="--percent:${percent}%" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100" aria-label="Verified fields">${percent}%</div>
+            <strong>${verified} / ${required.length} fields verified</strong><p>Required fields with evidence</p></div>
+            ${groups.map(([name,pattern])=>{
+              const list=facts.filter(f=>pattern.test(f.name)&&p.field_status?.[f.name]!=='not_applicable');
+              const n=list.filter(confirmed).length;
+              return list.length?`<div class="vr-bar"><strong>${name}</strong><b>${n}/${list.length}</b><progress aria-label="${name}" class="progress progress-primary" value="${n}" max="${list.length}"></progress><small>${Math.round(n*100/list.length)}%</small></div>`:'';
+            }).join('')}
+          </section>
+          <section class="card"><h2>Validation issues (${p.issues?.length||0})</h2>
+            ${firstGap?`<div class="vr-tag warn">${icon('info')}Confirm ${e(fieldLabels.get(firstGap)||firstGap)} with the supplier.</div>`:''}
+            ${issueGroups.map(g=>`<details class="vr-summary" open><summary>${g.items.length} ${e(g.title)}</summary><p>${e(g.items.join(', '))}</p></details>`).join('')}
+            ${!firstGap&&!issueGroups.length?'<p>No open issues.</p>':''}
+          </section>
+       ${match?.status==='conflict' && p.status==='needs_information'?`<section class="card card-border card-body">
+         <h2 class="card-title">Confirm supplier</h2>
+         <p>The quotation names <strong>${e(values.Supplier_Name)}</strong>. Check the sender and source before linking it. Clarifications are paused.</p>
+         <form id="resolve-supplier" class="grid gap-3">
+          <select class="select w-full" name="supplier_id" aria-label="Supplier" required>
+           <option value="">Choose a supplier</option>
+           ${match.candidates.map(c=>`<option value="${e(c.id)}">${e(c.name)} · ${e(c.id)}</option>`).join('')}
+           <option value="__new__">Create a separate supplier</option>
+          </select>
+          <label class="label"><input class="checkbox checkbox-sm" name="remember" type="checkbox">Remember this name as an alias</label>
+          <button class="btn btn-primary">Confirm supplier</button>
+         </form></section>`:match?.id?`<section class="card card-border card-body">
+          <h2 class="card-title">${match.status==='created'?'New supplier added':'Supplier matched'}</h2>
+          <a class="link link-primary" href="#/suppliers/${encodeURIComponent(match.id)}">${e(match.name)} · ${e(match.id)}</a>
+          <p>${match.sender_matched?'Sender matches the directory contact.':source.message_id?'Sender is not a confirmed contact.':'Uploaded file · sender not verified.'}</p>
+         </section>`:''}
+       ${!attached.some(d=>['draft','approved','send_failed','sent'].includes(d.status))?(p.clarification_preview||[]).map(body=>`<details class="collapse collapse-arrow card-border"><summary class="collapse-title">Clarification draft · copy text</summary><div class="collapse-content"><textarea class="textarea w-full" rows="9" readonly aria-label="Clarification draft">${e(body)}</textarea></div></details>`).join(''):''}
+
+        </div>
+        <section class="card vr-sheet"><h2>Quotation details</h2><p>Review and verify extracted fields against source evidence.</p>
+          <dl>${facts.filter(f=>!costs(f)).map(fact).join('')}</dl>
+          <details open><summary>Cost breakdown</summary><dl>${facts.filter(costs).map(fact).join('')||'No breakdown stated'}</dl></details>
+          <details><summary>Extraction and validation</summary><div class="vr-scroll"><table class="table"><tbody>${fields}</tbody></table></div></details>
+        </section>
+        <div class="vr-stack">
+          <aside class="card" id="proposal-evidence" tabindex="-1">
+            <h2>Source evidence</h2><strong>${icon('doc')} ${e(p.source_name)}</strong>
+            <h3></h3><p id="proposal-evidence-origin"></p>
+            <blockquote id="proposal-evidence-text" aria-live="polite">${e(FreightLocale.text('Select a linked value to inspect its source.'))}</blockquote>
+            ${source.message_id?`<article class="vr-original"><strong>Original email</strong>
+            <p>${e(source.sender)} ${email?.recipients?.length?'→ '+e(email.recipients.join(', ')):''} · ${e(mailTime(source.received))}</p>
+            <p>${e(source.subject)}</p><div>${e(email?.body_text||'')}</div>
+            ${(email?.attachments||[]).map(a=>`<a download href="/api/gmail/messages/${encodeURIComponent(email.id)}/attachments/${encodeURIComponent(a.id)}">${icon('download')}${e(a.filename)} (${(a.size_bytes/1024).toFixed(1)} KB)</a>`).join('')}</article>`:'<p>Manual upload · Unverified</p>'}
+            <details id="vr-text"><summary>Original document text</summary><div id="original-content">${e(original)}</div></details>
+          </aside>
+          <section class="card" id="vr-drafts" tabindex="-1"><h2>Supplier communication</h2>
+            <p>Drafts are saved locally. Review and approve before sending.</p><a class="vr-link" href="#/drafts">View all drafts (${attached.length})</a>
+            ${attached.length?attached.map(d=>`<article class="vr-mail"><div><span class="badge badge-sm ${d.draft_type==='supplier_confirmation'?'badge-warning':'badge-error'}">${e(d.draft_type==='supplier_confirmation'?'Supplier confirmation':'Missing information')}</span><p><strong>${e(d.subject)}</strong></p><p class="meta">${emailDraftStatusMarkup(d,e)} · ${e(d.recipient)}</p></div><a class="btn btn-sm btn-outline" href="#/email-draft/${e(d.id)}">${d.status==='sent'?'View message':'Review draft'}</a></article>`).join(''):match?.status==='conflict'?'<p>Confirm the supplier to continue.</p>':p.clarification_preview?.length?'<p>Copy the clarification text from the summary above.</p>':p.clarification_preview?.length===0 && (missing.length||uncertain.length)?'<p>Review the remaining fields internally.</p>':missing.length||uncertain.length?'<div class="alert alert-warning"><span>No email draft is attached yet. Check that Gmail is connected and the source email has a valid sender address, then reopen or reanalyze this proposal.</span></div>':'<div class="alert alert-success"><span>No supplier follow-up is needed for the fields currently marked required.</span></div>'}
+          </section>
+          <section class="card"><h2>Record decision</h2>
+            <p>${p.status==='imported'?'Included in comparison.':p.status==='rejected'?'Record rejected.':firstGap?'Resolve the outstanding fields before approval.':'Approve first, then confirm import to include this quotation in comparison.'}</p>
+            <div class="vr-actions">${decision()}</div>
+          </section>
+          <details class="card"><summary>History</summary>${replies||'<p>No supplier replies yet.</p>'}
+      ${p.previous_versions?.length?`<details class="panel"><summary>Earlier analysis versions (${p.previous_versions.length})</summary><ul class="list-disc">${p.previous_versions.map(v=>`<li>${e(v.created_at||'Earlier version')} · ${e(v.database_name||'Supplier database')} · ${e(v.status)}${v.schema_current?' · current schema':''}</li>`).join('')}</ul><p class="meta">Earlier versions are retained as history.</p></details>`:''}
+          </details>
+        </div>
+      </div></div>`);
+    const confirmSupplier=root().querySelector('#vr-confirm');
+    if(confirmSupplier)confirmSupplier.onclick=()=>{
+      const target=root().querySelector('#resolve-supplier select')||root().querySelector('#vr-drafts');
+      if(target.id==='vr-drafts'&&supplierDraft){
+        location.hash='#/email-draft/'+encodeURIComponent(supplierDraft.id);
+        return;
+      }
+      target.scrollIntoView({block:'center'});target.focus();
+    };
+    root().querySelector('#resolve-supplier')?.addEventListener('submit',event=>{
+      event.preventDefault();
+      const data=new FormData(event.currentTarget);
+      run(event.submitter,async()=>{
+        await request(`/api/destination-proposals/${encodeURIComponent(id)}/supplier`,{supplier_id:data.get('supplier_id'),remember:data.has('remember')});
+        await proposal(id);
+      });
+    });
     const evidencePanel=root().querySelector('#proposal-evidence');
     let evidenceTrigger;
     root().querySelectorAll('[data-evidence-field]').forEach(button=>{
@@ -223,14 +381,24 @@ window.WorkspacePages = (() => {
         evidencePanel.querySelector('h3').textContent=entry.label;
         evidencePanel.querySelector('#proposal-evidence-origin').textContent=entry.evidenceLabel;
         evidencePanel.querySelector('blockquote').textContent=entry.evidence;
-        if(window.innerWidth<1024) evidencePanel.focus();
+        const text=original;
+        const at=text.indexOf(entry.evidence);
+        document.getElementById("vr-text").open=at>=0;
+        document.getElementById("original-content").innerHTML=at<0?e(text):e(text.slice(0,at))+"<mark>"+e(entry.evidence)+"</mark>"+e(text.slice(at+entry.evidence.length));
+        evidencePanel.focus();
+        evidencePanel.querySelector('mark')?.scrollIntoView({block:'nearest'});
       };
     });
     evidencePanel.onkeydown=event=>{
       if(event.key==='Escape'&&evidenceTrigger) evidenceTrigger.focus();
     };
     root().querySelector('#reanalyze-proposal')?.addEventListener('click',event=>reanalyze(event.currentTarget));
-    root().querySelectorAll('[data-proposal]').forEach(button=>button.onclick=()=>run(button,async()=>{await request(`/api/destination-proposals/${encodeURIComponent(button.dataset.proposal)}/${button.dataset.decision}`,{});await proposal(id);}));
+    root().querySelectorAll('[data-proposal]').forEach(button=>button.onclick=()=>run(button,async()=>{
+      const action=button.dataset.decision;
+      if(!await confirmDialog({title:action==='reject'?'Reject quotation record':action==='approve'?'Approve quotation':'Import approved quotation',
+        body:`<p>${e(reference)} · ${action==='approve'?'Import requires a separate confirmation.':action==='reject'?'The source and history will be preserved.':'Include this quotation in comparison?'}</p>`,
+        confirmLabel:action==='reject'?'Reject':action==='approve'?'Approve record':'Import record',danger:action==='reject'}))return;
+      await request(`/api/destination-proposals/${encodeURIComponent(button.dataset.proposal)}/${button.dataset.decision}`,{});await proposal(id);}));
   }
   function archiveDecision(){return new Promise(resolve=>{const dialog=document.createElement('dialog');dialog.className='modal archive-dialog';dialog.innerHTML='<form method="dialog" class="supplier-form"><h2>Reject or archive quotation</h2><p>The original quotation, correspondence and history are preserved.</p><label>Decision<select name="disposition"><option value="rejected">Reject quotation</option><option value="invalid">Mark invalid or unusable</option><option value="archived">Archive closed quotation</option></select></label><label>Reason<select name="reason_code"><option value="price">Price</option><option value="terms">Unusable terms</option><option value="withdrawn">Supplier withdrew offer</option><option value="expired">Expired</option><option value="duplicate">Duplicate</option><option value="closed">Shipment closed</option><option value="other">Other</option></select></label><label>Explanation<textarea name="reason" rows="3" required autofocus></textarea></label><div class="row"><button type="button" class="btn neutral" id="cancel-archive">Cancel</button><button class="btn" type="submit">Preserve in archive</button></div></form>';document.body.append(dialog);dialog.querySelector('#cancel-archive').onclick=()=>dialog.close();dialog.querySelector('form').onsubmit=event=>{event.preventDefault();const data=Object.fromEntries(new FormData(event.target));dialog.close();resolve(data);};dialog.onclose=()=>{dialog.remove();resolve(null);};dialog.showModal();});}
   async function detail(id) {
@@ -258,7 +426,7 @@ window.WorkspacePages = (() => {
     const statusText=data.stage || q.disposition || ({extracted:'Awaiting review',approved:'Approved · awaiting import',imported:'Imported',rejected:'Rejected'}[q.review_status]||'Needs review');
     frame(`<div class="workspace-toolbar detail-toolbar"><a href="#/${archived?'archived':'quotations'}">← All quotations</a><span class="supplier-status">${e(statusText)}</span><span class="meta">Version ${q.version}</span>${!archived&&data.can_clarify?'<button class="supplier-btn supplier-btn-primary" id="clarify">Prepare clarification draft</button>':''}</div>
       ${data.shipment?.status==='needs_review'&&!archived?`<section class="note warn"><strong>Confirm the proposed shipment route</strong><p>${e(data.shipment.origin)} → ${e(data.shipment.destination)}</p><button class="btn" id="confirm-shipment">Confirm route</button><button class="btn neutral" id="correct-shipment">Correct route</button></section>`:''}<div class="workspace-tabs" role="tablist">${['Summary','Missing information','Correspondence','Source documents','History'].map((t,i)=>`<button role="tab" id="quote-tab-${i}" aria-controls="quote-panel-${i}" tabindex="${i?-1:0}" aria-selected="${!i}" data-tab="${i}">${t}</button>`).join('')}</div>
-      <section data-section="0" class="panel quotation-summary"><div class="quotation-summary-head"><div><p class="quote-kicker">QUOTATION OVERVIEW</p><h2>Extracted details</h2><p>Values below come from the received quotation. Missing information stays clearly marked.</p></div><span class="supplier-status ${data.can_approve?'ok':'pending'}">${data.can_approve?'Ready for review':'Review in progress'}</span></div>${fieldGroups.map(([title,names])=>{const fields=groupFields(names);const groupId=title==='Pricing and payment terms'?'commercial-terms':title==='Transport details'?'transport-details':title==='Freight route'?'freight-route':'supplier-information';return fields.length?`<details id="quote-group-${groupId}" class="quote-detail-group" ${title==='Freight route'?'open':''}><summary><strong>${title}</strong><span>${fields.filter(f=>f.value!=null).length} of ${fields.length} identified</span></summary>${fieldTable(fields)}</details>`:''}).join('')}${otherFields.length?`<details id="quote-group-other" class="quote-detail-group"><summary><strong>Other extracted information</strong><span>${otherFields.length} fields</span></summary>${fieldTable(otherFields)}</details>`:''}<details class="quote-detail-group ai-analysis"><summary><strong>AI analysis and source evidence</strong><span>${data.conflicts.length?`${data.conflicts.length} items need review`:'Evidence checked'}</span></summary><div class="ai-analysis-body"><p>The quotation has been checked against its original source. Unverified or missing values are not treated as confirmed facts.</p>${data.conflicts.length?`<div class="note warn"><strong>Evidence needs review</strong><p>${e(data.conflicts.map(fieldLabel).join(', '))}</p></div>`:'<span class="supplier-status ok">No unresolved evidence conflicts</span>'}${data.destination?`<p>Matched Supplier Master: <strong>${e(data.destination.database_name||'Destination selected')}</strong>. Supplier master values stay separate from quotation evidence.</p>`:''}</div></details>${!archived&&q.review_status!=='imported'?`<details class="quote-detail-group destination-tools"><summary><strong>Supplier Master match</strong><span>${data.destination?e(data.destination.database_name||'Matched'): 'Automatic match pending'}</span></summary><div class="destination-content">${data.destination?`<p>This proposal is linked to the canonical Supplier Master Database. Existing supplier details provide context only; they do not count as quotation evidence.</p><dl>${Object.entries(data.destination.database_matches||{}).map(([k,v])=>`<dt>${e(fieldLabel(k))}</dt><dd>${e(v)} · existing supplier value</dd>`).join('')||'<p>No existing supplier profile fields matched.</p>'}</dl><form id="destination-form" class="supplier-form"><h3>Proposed supplier and quotation row</h3>${[...new Set([...Object.keys(data.destination.proposed_row||{}),...(data.destination.missing_fields||[]).map(f=>f.field)])].map(key=>`<label>${e(fieldLabel(key))}<input data-destination-field="${e(key)}" value="${e(data.destination.proposed_row?.[key]||'')}"></label>`).join('')}<button class="btn neutral">Save corrections</button></form>`:'<p>This quotation is matched automatically against the one canonical Supplier Master Database. The proposal will appear here when matching completes.</p>'}<a href="#/supplier">Open Supplier Master and Gmail connections</a></div></details>`:''}</section>
+      <section data-section="0" class="panel quotation-summary"><div class="quotation-summary-head"><div><p class="quote-kicker">QUOTATION OVERVIEW</p><h2>Extracted details</h2><p>Values below come from the received quotation. Missing information stays clearly marked.</p></div><span class="supplier-status ${data.can_approve?'ok':'pending'}">${data.can_approve?'Ready for review':'Review in progress'}</span></div>${fieldGroups.map(([title,names])=>{const fields=groupFields(names);const groupId=title==='Pricing and payment terms'?'commercial-terms':title==='Transport details'?'transport-details':title==='Freight route'?'freight-route':'supplier-information';return fields.length?`<details id="quote-group-${groupId}" class="quote-detail-group" ${title==='Freight route'?'open':''}><summary><strong>${title}</strong><span>${fields.filter(f=>f.value!=null).length} of ${fields.length} identified</span></summary>${fieldTable(fields)}</details>`:''}).join('')}${otherFields.length?`<details id="quote-group-other" class="quote-detail-group"><summary><strong>Other extracted information</strong><span>${otherFields.length} fields</span></summary>${fieldTable(otherFields)}</details>`:''}<details class="quote-detail-group ai-analysis"><summary><strong>AI analysis and source evidence</strong><span>${data.conflicts.length?`${data.conflicts.length} items need review`:'Evidence checked'}</span></summary><div class="ai-analysis-body"><p>The quotation has been checked against its original source. Unverified or missing values are not treated as confirmed facts.</p>${data.conflicts.length?`<div class="note warn"><strong>Evidence needs review</strong><p>${e(data.conflicts.map(fieldLabel).join(', '))}</p></div>`:'<span class="supplier-status ok">No unresolved evidence conflicts</span>'}${data.destination?`<p>Matched Supplier Directory: <strong>${e(data.destination.database_name||'Destination selected')}</strong>. Supplier directory values stay separate from quotation evidence.</p>`:''}</div></details>${!archived&&q.review_status!=='imported'?`<details class="quote-detail-group destination-tools"><summary><strong>Supplier Directory match</strong><span>${data.destination?e(data.destination.database_name||'Matched'): 'Automatic match pending'}</span></summary><div class="destination-content">${data.destination?`<p>This proposal is linked to the canonical Supplier Directory. Existing supplier details provide context only; they do not count as quotation evidence.</p><dl>${Object.entries(data.destination.database_matches||{}).map(([k,v])=>`<dt>${e(fieldLabel(k))}</dt><dd>${e(v)} · existing supplier value</dd>`).join('')||'<p>No existing supplier profile fields matched.</p>'}</dl><form id="destination-form" class="supplier-form"><h3>Proposed supplier and quotation row</h3>${[...new Set([...Object.keys(data.destination.proposed_row||{}),...(data.destination.missing_fields||[]).map(f=>f.field)])].map(key=>`<label>${e(fieldLabel(key))}<input data-destination-field="${e(key)}" value="${e(data.destination.proposed_row?.[key]||'')}"></label>`).join('')}<button class="btn neutral">Save corrections</button></form>`:'<p>This quotation is matched automatically against the one canonical Supplier Directory. The proposal will appear here when matching completes.</p>'}<a href="#/supplier">Open Supplier Directory and Gmail connections</a></div></details>`:''}</section>
       <section data-section="1" class="panel" hidden><h2>Missing information</h2>${(data.blocking_reasons||[]).map(reason=>`<p class="note warn">${e(reason)}</p>`).join('')}<ul>${data.missing.map(f=>`<li id="missing-field-${e(f)}" tabindex="-1">${e(fieldLabel(f))} — not identified in the quotation ${!archived?`<button class="btn neutral" data-waive-field="${e(f)}">Waive with reason</button>`:''}</li>`).join('') || '<li>No required fields missing.</li>'}</ul><h3>Validation and conflicts</h3>${data.gaps.filter(g=>g.status==='open').map(g=>`<div class="workspace-gap"><p>${e(g.description)}</p>${!archived?`<button class="btn neutral" data-waive="${e(g.id)}">Waive with reason</button>`:''}</div>`).join('') || '<p>No open validation gaps.</p>'}</section>
       <section data-section="2" class="panel" hidden><h2>Correspondence</h2>${!archived?'<button class="btn neutral" id="record-manual-send">Record external sending confirmation</button>':''}<p>${e(data.subject || 'Original quotation')} · ${e(data.sender || 'Sender not available')}</p>${data.correspondence.map(t=>`<article class="workspace-gap">${(data.local_drafts||[]).find(d=>d.id===t.id)?`<details><summary>Saved clarification email</summary><pre class="source-text">${e(data.local_drafts.find(d=>d.id===t.id).body)}</pre></details>`:''}<ol>${t.questions.map(q=>`<li>${e(q.text)}</li>`).join('')}</ol>${t.reply?`<blockquote>${e(t.reply)}</blockquote>`:!archived?`<label>Supplier response<textarea data-answer="${e(t.id)}" rows="4" placeholder="Paste the supplier’s response, including short or numbered answers"></textarea></label><button class="btn" data-submit-answer="${e(t.id)}">Interpret response</button>`:''}</article>`).join('') || '<p>No clarification questions yet.</p>'}</section>
       <section data-section="3" class="panel" hidden><h2>Original documents</h2><p class="meta">Review the source text and evidence when you need more context.</p>${data.sources.map(s=>`<details><summary>${e(s.filename)} · ${e(s.kind)}</summary>${s.location?`<p class="meta">${e(s.location)}</p>`:''}${s.error?`<p class="note bad">Could not parse this source: ${e(s.error)}. Re-upload a readable copy or archive the unusable quotation.</p>`:''}<pre class="source-text">${sourceHTML(s)}</pre></details>`).join('')}</section>
@@ -310,65 +478,64 @@ window.WorkspacePages = (() => {
     const needsImport=proposals.filter(p=>p.status==='approved').length;
     const tasks=[...rows.filter(r=>r.can_approve||r.missing.length||r.conflicts.length).map(r=>({title:r.supplier||'Quotation review',body: r.can_approve?'Quotation is ready for your review':r.conflicts.length?'Source evidence needs review':'Some quotation details were not found',href:r.proposal_id?`#/proposals/${e(r.proposal_id)}`:r.record_type==='intake'?'#/inbox':`#/quotations/${e(r.id)}`,label:r.proposal_id?'Review extraction summary':r.can_approve?'Review quotation':'Resolve details'})),...(replyLinking?[{title:`${replyLinking} supplier ${replyLinking===1?'reply':'replies'}`,body:'Choose the quotation each reply belongs to.',href:'#/inbox',label:'Link replies'}]:[]),...(needsImport?[{title:`${needsImport} approved database ${needsImport===1?'record':'records'}`,body:'Review approval is complete; import remains a separate action.',href:'#/quotations',label:'Open proposals'}]:[])];
     const today = new Date();
-    const dateLabel = (day, options) => day.toLocaleDateString(undefined,options);
-    const dateKey = date => dateLabel(date,{year:'numeric',month:'numeric',day:'numeric'});
-    const weeklyCounts = new Map();
-    for (const row of rows) {
-      if (!row.created_at) continue;
-      const day = dateKey(new Date(row.created_at));
-      weeklyCounts.set(day,(weeklyCounts.get(day)||0)+1);
-    }
-    const dayStrip = (offset, render) => Array.from({length:7},(_,index)=>{
-      const day = new Date(today);
-      day.setDate(day.getDate()+index+offset);
-      return render(day,index);
-    }).join('');
-    const activityBars = dayStrip(-6,(day,index)=>{
-      const count=weeklyCounts.get(dateKey(day))||0;
-      return `<li><span>${e(dateLabel(day,{weekday:'short'}))}</span>
-        <progress class="progress ${index===6?'progress-secondary':'progress-info'}" aria-label="${e(dateLabel(day,{weekday:'long',month:'short',day:'numeric'}))}" value="${count}" max="${Math.max(1,...weeklyCounts.values())}"></progress><strong>${count}</strong></li>`;
-    });
-    const pendingDeadlines = proposals
-      .filter(p=>p.values?.Quotation_Valid_Until && !['rejected','archived'].includes(p.status))
-      .map(p=>({proposal:p,day:new Date(p.values.Quotation_Valid_Until.slice(0,10)+'T23:59:59')}))
-      .filter(item=>item.day>=today)
-      .sort((a,b)=>a.day-b.day).slice(0,3);
-    const deadlines = pendingDeadlines.map(({proposal:p,day})=>`<li class="dashboard-inset">
-      <a class="link link-accent" href="#/proposals/${e(p.id)}">${e(p.values.Supplier_Name||p.source_name||'Quotation')}</a>
-      <span>${e([p.values.Origin_City,p.values.Destination_City].filter(Boolean).join(' → ')||'Route unavailable')}</span>
-      <small>Valid until ${e(dateLabel(day,{month:'short',day:'numeric',year:'numeric'}))}</small></li>`).join('');
-    const recentMail = activeMail.slice(0,3).map(message=>`<li class="dashboard-inset"><strong>${e(message.subject||'Supplier email')}</strong><small>${e(message.sender||'Unknown sender')}</small></li>`).join('');
-    const connectionState=publicDemo?'Demo mailbox':gmail.error?'Sync needs attention':gmail.accounts?.some(a=>a.status==='connected')?'Mailbox connected':'Mailbox disconnected';
-    frame(`<header class="dashboard-welcome">
-        <p>Review incoming offers, unresolved charges and supplier activity.</p>
-        <a class="btn btn-primary" href="#/inbox">${publicDemo?'Open demo mailbox':'Open Mailbox'} <span aria-hidden="true">→</span></a>
-      </header>
-      <div class="dashboard-grid">
-        <div class="dashboard-column">
-          <section class="card card-border card-body dashboard-feature">
-            <h2 class="card-title">Supplier master readiness</h2>
-            <p class="dashboard-ratio"><strong>${completed}</strong> / ${rows.length}</p>
-            <p>Imported quotations out of all received records</p>
-            <progress class="progress progress-primary" value="${completed}" max="${Math.max(1,rows.length)}" aria-label="Imported quotations"></progress>
-            <a class="link" href="#/comparison">Open Comparison</a>
-          </section>
-          <section class="card card-border card-body"><h2 class="card-title">Received in the last 7 days</h2>
-            <ul class="dashboard-bars">${activityBars}</ul>
-          </section>
-        </div>
+    const drafts=await request('/api/supplier-email-drafts');
+    const open=drafts.filter(d=>d.can_review&&['draft','approved','send_failed'].includes(d.status));
+    const queue=[...open.map(d=>({title:d.name||d.recipient,body:d.subject,href:'#/email-draft/'+encodeURIComponent(d.id),label:window.freightSession.can_review_email?'Review email':'View draft'})),...tasks];
+    const symbols=[
+      'M3 13h5l2 3h4l2-3h5M3 13l4-9h10l4 9v7H3z',
+      'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12q0 3 8 3M20 6v6M4 12q2 3 9 2m1 4 2 2 5-5',
+      'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+      'M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM12 8v5m0 3v.1',
+      'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4',
+      'M4 12l5 5L20 6'
+    ];
+    const symbol=i=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${symbols[i]}"/></svg>`;
+    const metrics=[['Received',rows.length],['Imported',completed],['Awaiting reply',drafts.filter(d=>d.resolution_status==='awaiting_reply').length],['Needs attention',queue.length]];
+    heading('Overview','Company overview · Quotations and supplier decisions');
+    frame(`<header class="dashboard-welcome"><div class="analytics-actions"><span class="badge badge-secondary">${'Company'}</span>
+       <label class="period-choice">${symbol(4)}<select id="volume-period" class="select w-auto" aria-label="Activity period"><option value="3">Last 3 days</option><option value="7" selected>Last week</option><option value="30">Last month</option><option value="range">Date range</option></select></label>
+       <div class="analytics-actions" id="range-fields" hidden><input class="input" type="date" aria-label="From date"><input class="input" type="date" aria-label="To date"></div></div>
+       <a class="btn btn-primary" href="#/inbox">Open Mailbox →</a></header>
+      <div class="overview-layout">
         <section class="card card-border card-body">
-          <h2 class="card-title">Quotation deadlines</h2>
-          <ol class="dashboard-dates" aria-label="Next seven days">${dayStrip(0,(day,index)=>`<li${index===0?' aria-current="date"':''}><span>${e(dateLabel(day,{weekday:'short'}))}</span><strong>${day.getDate()}</strong></li>`)}</ol>
-          ${deadlines?`<ul class="dashboard-list">${deadlines}</ul>`:`<p class="meta">No upcoming quotation deadlines.</p><h3>Recent supplier messages</h3>${recentMail?`<ul class="dashboard-list">${recentMail}</ul>`:'<p class="meta">No supplier messages to show.</p>'}`}
-          <a href="#/inbox" class="link link-accent">${e(connectionState)}</a>
+          <div class="analytics-between"><h2 class="card-title">Quotation readiness</h2><a class="link link-primary" href="#/comparison"><span>Open Comparison</span> ↗</a></div>
+          <div id="volume-chart"></div>
         </section>
         <section class="card card-border card-body">
-          <div class="dashboard-section-title"><h2 class="card-title">Needs attention</h2><span class="badge ${tasks.length?'badge-warning':'badge-success'}">${tasks.length}</span></div>
-          ${tasks.length?`<ul class="dashboard-list">${tasks.slice(0,4).map(t=>`<li class="dashboard-inset"><strong>${e(t.title)}</strong><small>${e(t.body)}</small><a class="link link-accent" href="${t.href}">${e(t.label)}</a></li>`).join('')}</ul>`:'<p class="dashboard-inset"><span><span class="status status-success"></span> Nothing needs your attention right now.</span></p>'}
-          <a class="link link-accent" href="#/quotations?filter=attention">View quotations needing attention</a>
+          <div class="analytics-between"><h2 class="card-title">${'Needs attention'}</h2><span class="badge badge-secondary">${queue.length}</span></div>
+          ${queue.length?`<ul class="list">${queue.slice(0,5).map(t=>`<li class="py-3"><strong>${e(t.title)}</strong><p class="meta">${e(t.body)}</p><a class="link link-primary" href="${e(t.href)}">${e(t.label)}</a></li>`).join('')}</ul>`:`<div class="overview-empty"><span>${symbol(5)}</span><p>No pending actions.</p></div>`}
+          <a class="btn btn-outline" href="#/quotations?filter=attention">View quotations needing attention</a>
         </section>
       </div>
-      <section class="card card-border card-body dashboard-section recent-activity"><div class="dashboard-section-title"><div><h3>Recent activity</h3><p>Latest email, analysis and approval events</p></div><a href="#/notifications">View notifications</a></div>${activity.items.length?`<ul class="timeline timeline-vertical activity-timeline">${activity.items.slice(0,6).map((item,index)=>`<li><hr class="${index?'':'activity-first'}"><div class="timeline-start meta">${e(item.time||'')}</div><div class="timeline-middle"><span class="status ${['Ready for approval','Imported','Action recorded'].includes(item.status)?'status-success':['Needs review','Information missing','Reply needs linking'].includes(item.status)?'status-warning':'status-info'}"></span></div><a class="timeline-end timeline-box activity-event" href="${e(item.href||'#/notifications')}"><span class="row spread"><strong>${e(item.title)}</strong><span class="badge badge-sm badge-outline">${e(item.status)}</span></span><small>${e(item.diagnostic||'Open activity for details')}</small></a><hr class="${index===Math.min(activity.items.length,6)-1?'activity-last':''}"></li>`).join('')}</ul>`:'<p class="meta">No quotation activity has been recorded yet.</p>'}</section>`);
+      <section class="metric-grid">${metrics.map(([name,value],i)=>`<div class="card card-border stat"><div class="stat-title"><span>${name}</span><i>${symbol(i)}</i></div><div class="stat-value">${value}</div></div>`).join('')}</section>
+      <section class="ops" id="activity-deadlines"></section>`);
+    Operations.activityPanel(document.getElementById("activity-deadlines"),{proposals,gmail,activity},workDay,mailTime);
+    const period=document.getElementById("volume-period");
+    const range=root().querySelector('#range-fields');
+    const [from,to]=range.querySelectorAll('input');
+    from.value=workDay(today.getTime()-6*86400000);
+    to.value=from.max=to.max=workDay(today);
+    period.onchange=from.onchange=to.onchange=()=>{
+      range.hidden=period.value!=='range';
+      const end=range.hidden?Date.parse(workDay(today)):Date.parse(to.value);
+      const n=range.hidden?Number(period.value):1+(end-Date.parse(from.value))/86400000;
+      if(!Number.isFinite(n)||n<1||n>366||to.value>to.max){
+        document.getElementById('volume-chart').textContent='Choose a valid period of up to one year ending today or earlier.';
+        return;
+      }
+      const dates=Array.from({length:n},(_,i)=>new Date(end-(n-i-1)*86400000).toISOString().slice(0,10));
+      const included=rows.filter(r=>dates.includes(workDay(r.created_at)));
+      const counts=dates.map(day=>included.filter(r=>workDay(r.created_at)===day).length);
+      const done=included.filter(r=>r.review_status==="imported").length;
+      const imported={az:"idxal edildi",ru:"импортировано",en:"imported"}[document.documentElement.lang]||"imported";
+      document.getElementById("volume-chart").innerHTML=`<p><strong class="stat-value">${done}</strong> / ${included.length} ${imported}</p>
+        <progress aria-label="Imported" class="progress progress-primary" max="${included.length||1}" value="${done}"></progress>
+        <h3><span>Received</span> · ${dates[0]} – ${dates.at(-1)}</h3>
+        <div class="day-scroll"><div class="day-bars">
+        ${counts.map((v,i)=>`<div title="${dates[i]} · ${v}" class="day-column"><strong>${v}</strong><i style="height:${v?Math.max(5,90*v/Math.max(...counts)):2}px"></i><span>${dates[i].slice(-2)}</span></div>`).join('')}</div></div>
+        <details><summary>Daily totals</summary><table class="table">${dates.map((day,i)=>`<tr><th>${day}</th><td>${counts[i]}</td></tr>`).join('')}</table></details>`;
+    };
+    period.onchange();
   }
   return {list, detail, proposal, dashboard, resetQuoteFilters, e, request, frame, heading, run, notice};
 })();

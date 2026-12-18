@@ -23,10 +23,13 @@ from fastapi import Body, FastAPI, File, Form, Query, Request, Response, UploadF
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import Receive, Scope, Send
 from sqlalchemy import text
 
 from ..config import Settings
 from ..domain.enums import ShipmentStatus
+from ..domain.conversation import AssistantQuestion
 from ..domain.models import WorkspaceAction, ComparisonQuery
 from ..domain.exceptions import (ConfigurationError, DatabaseError, DocumentParsingError,
                                  DuplicateIntakeError, FreightAgentError, ModelUnavailableError,
@@ -48,8 +51,20 @@ STATUS_CODES: dict[type, int] = {
 }
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # transport ceiling; the configured parser limit is stricter
 _LOCAL_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|private|var|Volumes|opt|mnt|root|workspace|data|etc|srv|usr/local|Applications|System)/)[^\s\"'<>]+"
+    r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|/(?:app/data|Users|home|tmp|private|var|Volumes|opt|mnt|root|workspace|data|etc|srv|usr/local|Applications|System)/)[^\s\"'<>]+"
 )
+
+
+# Share stateless asset handlers across all tenant applications.
+_assets = StaticFiles(directory=STATIC_DIR)
+_compressed_assets = GZipMiddleware(_assets, minimum_size=1024, compresslevel=5)
+
+
+async def _serve_asset(scope: Scope, receive: Receive, send: Send) -> None:
+    # Do not compress private API responses, binary downloads or byte ranges.
+    use_gzip = (scope.get("method") == "GET" and scope["path"].endswith((".js", ".css", ".svg"))
+                and b"range" not in dict(scope["headers"]))
+    await (_compressed_assets if use_gzip else _assets)(scope, receive, send)
 
 
 def _mask_local_paths(value: Any) -> Any:
@@ -72,12 +87,12 @@ def _upload_limit(settings: Settings) -> int:
 def _document_rows(settings: Settings) -> list[dict[str, Any]]:
     """Every intake, newest first, with the labels a person reads rather than ids."""
     from ..services.common import with_session
-    from ..services.quotation_naming import name_for_intake
+    from ..services.quotation_naming import names_for_intakes
 
     with with_session(settings) as repos:
         items = list(reversed(repos.list_intakes(None, None)))
         lanes = {str(s.id): s for s in repos.list_shipments()}
-        names = {str(item.id): name_for_intake(repos.session, str(item.id)) for item in items}
+        names = names_for_intakes(repos.session, (str(item.id) for item in items))
     rows = []
     for item in items:
         lane = lanes.get(str(item.shipment_id)) if item.shipment_id else None
@@ -120,20 +135,35 @@ def _error(exc: Exception, status: int) -> JSONResponse:
                                                      "type": type(exc).__name__})
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, *, company_child: bool = False) -> FastAPI:
+    # Load the model package on app startup so concurrent first requests do
+    # not initialize its interdependent modules in separate workers.
+    from ..agents.model import check_model_provider
     from ..db.engine import get_session
     from ..db.migrations import init_schema, schema_status
 
+    legacy_auth = not company_child and (settings.legacy_auth_required or settings.demo_login_enabled
+                                         or settings.company_pilot_enabled or settings.public_demo_mode)
+    configured_admin = bool(settings.admin_username and settings.admin_password)
+    local_demo_login = (settings.demo_login_enabled and not company_child and not configured_admin
+                        and not settings.company_pilot_enabled and not settings.public_demo_mode)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Load the Gmail modules in one thread before sibling routes can import
+        # the Google SDK concurrently from their request workers.
+        from ..services import gmail_drafts, gmail_sync  # noqa: F401
+
         stop_event = threading.Event()
         app.state.gmail_stop_event = stop_event
         app.state.gmail_monitor_thread = None
         try:
             if settings.gmail_background_enabled:
-                from ..services.gmail_sync import start_background_monitor
-
-                app.state.gmail_monitor_thread = start_background_monitor(settings, stop_event)
+                app.state.gmail_monitor_thread = gmail_sync.start_background_monitor(settings, stop_event)
+            restore = getattr(app.state, "restore_company_mailboxes", None)
+            if restore:
+                from starlette.concurrency import run_in_threadpool
+                await run_in_threadpool(restore)
             yield
         finally:
             stop_event.set()
@@ -144,7 +174,8 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.sessions = {}
     app.state.settings = settings
     app.state.runner = JobRunner()
-    app.state.oauth_pending_states: dict[str, tuple[float, str]] = {}
+    app.state.oauth_pending_states = {}
+    app.state.oauth_state_lock = threading.Lock()
     with get_session(settings) as bootstrap_session:
         init_schema(bootstrap_session)
 
@@ -171,18 +202,27 @@ def create_app(settings: Settings) -> FastAPI:
                 "ok": False, "error": "Live Gmail access is disabled for the public demo.",
             })
         public = {"/", "/welcome", "/login", "/api/login", "/api/session", "/health"}
-        if settings.demo_login_enabled and request.url.path not in public and not request.url.path.startswith("/static/"):
+        if not company_child and request.url.path.startswith("/api/guided-demo"):
+            public.add(request.url.path)
+        if not company_child:
+            public.add("/demo")
+        if settings.company_pilot_enabled and not company_child:
+            public |= {"/company", "/api/company/status", "/api/company/login", "/api/company/register"}
+            if request.url.path.startswith("/api/company/"):
+                public.add(request.url.path)  # Registry routes enforce their own company sessions.
+        if legacy_auth and request.url.path not in public and not request.url.path.startswith("/static/"):
             active_session = app.state.sessions.get(request.cookies.get("freight_session"))
             expiry = active_session.get("expires_at", 0) if isinstance(active_session, dict) else 0
             if expiry < time.time():
                 if request.url.path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Please sign in"})
-                return RedirectResponse("/login", status_code=303)
+                entry = "/company" if settings.company_pilot_enabled and not settings.public_demo_mode else "/login"
+                return RedirectResponse(entry, status_code=303)
             role = active_session.get("role", "admin")
             request.state.role = role
             reviewer_safe_posts = {
                 "/api/workspace/comparison",
-                "/api/supplier-agent/chat",
+                "/api/supplier-agent/chat", "/api/assistant/ask",
                 "/api/supplier-intelligence/query",
                 "/api/logout",
             }
@@ -202,24 +242,36 @@ def create_app(settings: Settings) -> FastAPI:
         if (request.url.path.startswith("/api/")
                 and "application/json" in response.headers.get("content-type", "")
                 and response.status_code not in {204, 304}):
-            from starlette.concurrency import iterate_in_threadpool
+            body = b"".join([chunk async for chunk in response.body_iterator])
             try:
-                body = b"".join([chunk async for chunk in response.body_iterator])
                 payload = json.loads(body)
-                safe_payload = _mask_local_paths(payload)
-                encoded = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                response.body_iterator = iterate_in_threadpool(iter([encoded]))
-                response.headers["content-length"] = str(len(encoded))
-            except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
-                pass
-        if request.url.path.startswith("/api/") or request.url.path.startswith("/static/"):
-            # A cached copy would show the old pipeline state, or old UI after the app updates itself.
+            except (ValueError, RecursionError):
+                # Never return unfiltered content or a consumed response iterator.
+                return JSONResponse({"error": "Invalid server response"}, status_code=500,
+                                    headers={"Cache-Control": "no-store"})
+            safe_payload = _mask_local_paths(payload)
+            if safe_payload != payload:
+                body = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                response.headers["content-length"] = str(len(body))
+
+            async def masked_body() -> AsyncIterator[bytes]:
+                yield body
+
+            response.body_iterator = masked_body()
+        if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/static/"):
+            reusable = (request.url.path.endswith((".css", ".js", ".svg", ".woff2", ".png"))
+                        and response.status_code in {200, 304})
+            response.headers["Cache-Control"] = "private, no-cache" if reusable else "no-store"
         return response
 
     @app.get("/login", include_in_schema=False)
     def login_page():
-        return FileResponse(STATIC_DIR / "login.html")
+        headers = {"Cache-Control": "no-store"}
+        if settings.company_pilot_enabled and not settings.public_demo_mode and not company_child:
+            return RedirectResponse("/company", status_code=303, headers=headers)
+        return FileResponse(STATIC_DIR / "company.html", headers=headers)
 
     @app.get("/health", include_in_schema=False)
     def health() -> Any:
@@ -239,28 +291,27 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/session")
     def session_status(request: Request):
         current = app.state.sessions.get(request.cookies.get("freight_session"))
-        authenticated = not settings.demo_login_enabled or (
+        authenticated = not legacy_auth or (
             isinstance(current, dict) and current.get("expires_at", 0) > time.time()
         )
         return {"authenticated": authenticated,
-                "role": current.get("role") if authenticated and isinstance(current, dict) else ("admin" if not settings.demo_login_enabled else None),
+                "role": current.get("role") if authenticated and isinstance(current, dict) else ("admin" if not legacy_auth else None),
                 "gmail_send_enabled": settings.enable_gmail_send,
                 "public_demo_mode": settings.public_demo_mode,
-                "demo": settings.demo_login_enabled}
+                "demo": local_demo_login}
 
     @app.post("/api/login")
-    def login(body: dict[str, Any], response: Response):
+    def login(body: dict[str, Any], request: Request, response: Response):
         from secrets import compare_digest
         username = str(body.get("username", ""))
         password = str(body.get("password", ""))
         role = None
-        configured_admin = bool(settings.admin_username and settings.admin_password)
         is_configured_admin = configured_admin and (
             compare_digest(username.encode(), settings.admin_username.encode())
             and compare_digest(password.encode(), settings.admin_password.encode())
         )
         is_local_demo_admin = (
-            not settings.public_demo_mode
+            local_demo_login
             and compare_digest(username.encode(), b"admin")
             and compare_digest(password.encode(), b"1234")
         )
@@ -275,7 +326,8 @@ def create_app(settings: Settings) -> FastAPI:
             return JSONResponse(status_code=401, content={"error": "Incorrect username or password"})
         token = token_urlsafe(32)
         app.state.sessions[token] = {"expires_at": time.time() + 8 * 3600, "role": role, "username": username}
-        response.set_cookie("freight_session", token, httponly=True, samesite="lax", max_age=8 * 3600)
+        response.set_cookie("freight_session", token, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", max_age=8 * 3600)
         return {"ok": True, "role": role}
 
     @app.post("/api/logout")
@@ -288,7 +340,10 @@ def create_app(settings: Settings) -> FastAPI:
     def notifications(request: Request):
         from ..services.gmail_sync import gmail_inbox, queue_status
         from ..services.destination_proposals import list_proposals
-        if settings.public_demo_mode:
+        if company_child and not settings.company_gmail_enabled:
+            messages = []
+            queue = {"queued": 0, "reading": 0, "reading_message_id": None}
+        elif settings.public_demo_mode:
             from ..services.demo_mailbox import list_public_demo_mailbox
             messages = list_public_demo_mailbox(settings, 50)
             queue = {"queued": 0, "reading": 0, "reading_message_id": None}
@@ -296,13 +351,20 @@ def create_app(settings: Settings) -> FastAPI:
             messages = gmail_inbox(settings, 50)
             queue = queue_status(settings)
         items = []
+        if company_child and settings.company_gmail_enabled:
+            from ..db.models import utcnow_iso
+            from ..services.gmail_sync import gmail_status
+            mailbox = gmail_status(settings)
+            if mailbox["error"]:
+                items.append({"id": "company-mailbox-status", "time": utcnow_iso(),
+                              "title": mailbox["error"], "status": "Needs attention", "href": "#/supplier"})
         labels = {"received":"Received", "queued":"Waiting to be read", "analyzing":"Reading now",
                   "draft_ready":"Ready for approval", "ready_for_approval":"Ready for approval",
                   "approved":"Approved · awaiting import", "imported":"Imported successfully",
                   "rejected":"Record rejected", "needs_information":"Information missing",
                   "needs_review":"Needs review", "attachment_unreadable":"Could not read attachment",
                   "no_destination_match":"No destination matched", "not_a_quotation":"Set aside: not a quotation",
-                  "extraction_failed":"Could not finish reading", "reply_needs_linking":"Supplier reply needs linking"}
+                  "extraction_failed":"Could not finish reading", "reply_processed":"Supplier reply received", "reply_needs_linking":"Supplier reply needs linking"}
         for message in messages:
             if message["processing_status"] in {"not_a_quotation", "ignored"}: continue
             items.append({"id":"mail-"+message["id"], "time":message["created_at"],
@@ -345,7 +407,7 @@ def create_app(settings: Settings) -> FastAPI:
                     # a source record that has since been removed from this workspace.
                     continue
                 items.append({"id":"event-"+event.id,"time":event.created_at,
-                    "title":event.action.replace("_", " ").capitalize(),"status":"Action recorded","href":"#/quotations"})
+                    "title":event.action.replace("_", " ").capitalize(),"status":"Action recorded","href":("#/email-draft/"+event.entity_id if event.entity_type=="supplier_email_draft" else "#/quotations")})
         return {"items":sorted(items,key=lambda item:item["time"] or "",reverse=True)[:100],"queue":queue}
 
     @app.get("/api/destination-proposals")
@@ -370,6 +432,11 @@ def create_app(settings: Settings) -> FastAPI:
         return {"ok": True, "job": runner().submit(
             "proposal-reanalysis", proposal_id, work,
             max_seconds=_processing_budget_seconds(settings)).as_dict()}
+
+    @app.post("/api/destination-proposals/{proposal_id}/supplier")
+    def choose_supplier(proposal_id: str, supplier_id: str = Body(...), remember: bool = Body(False)):
+        from ..services.destination_proposals import confirm_supplier
+        return confirm_supplier(settings, proposal_id, supplier_id, remember)
 
     @app.post("/api/destination-proposals/{proposal_id}/{operation}")
     def destination_decision(proposal_id: str, operation: str):
@@ -452,8 +519,6 @@ def create_app(settings: Settings) -> FastAPI:
     # ------------------------------------------------------------------ status
     @app.get("/api/status")
     def status() -> dict[str, Any]:
-        from ..agents.model import check_model_provider
-
         session = get_session(settings)
         try:
             session.execute(text("SELECT 1"))
@@ -515,6 +580,33 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.supplier_intelligence import list_suppliers
         return list_suppliers(query, service, mode, compliance, category, origin, destination,
                               settings.project_supplier_master_csv_path)
+
+    def conversation_owner(request: Request) -> str | None:
+        if settings.public_demo_mode or request.state.role == "reviewer":
+            return None
+        if company_child:
+            return "member:" + str(request.state.company_identity["id"])
+        if legacy_auth:
+            session = app.state.sessions.get(request.cookies.get("freight_session")) or {}
+            return "account:" + session["username"] if session.get("username") else None
+        return "local"
+
+    @app.get("/api/assistant/history")
+    def assistant_history(request: Request) -> dict:
+        from ..services.conversation import history
+        owner = conversation_owner(request)
+        return {"persistent": bool(owner), "turns": history(settings, owner)}
+
+    @app.post("/api/assistant/clear")
+    def assistant_clear(request: Request) -> dict:
+        from ..services.conversation import clear
+        clear(settings, conversation_owner(request))
+        return {"ok": True}
+
+    @app.post("/api/assistant/ask")
+    def assistant_ask(request: Request, body: AssistantQuestion) -> dict:
+        from ..services.conversation import respond
+        return respond(settings, conversation_owner(request), body)
 
     @app.post("/api/supplier-intelligence/query")
     def supplier_intelligence_query(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
@@ -786,7 +878,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "size_bytes": item.file_size_bytes, "chars": len(item.raw_text),
                 "classification": str(item.classification_status), "confidence": item.classification_confidence,
                 "processing": str(item.processing_status), "reason": item.classification_reason,
-                "created_at": item.created_at.isoformat(), "stored_path": item.stored_path,
+                "created_at": item.created_at.isoformat(), "stored_path": "[local path hidden]",
                 "text": item.raw_text[:20000], "text_truncated": len(item.raw_text) > 20000,
                 "shipment": None if shipment is None else {
                     "id": str(shipment.id), "reference": shipment.reference, "status": str(shipment.status),
@@ -892,9 +984,14 @@ def create_app(settings: Settings) -> FastAPI:
         return match
 
     @app.get("/api/shipments/{shipment_id}/report")
-    def shipment_report(shipment_id: str, format: str = Query("md", pattern="^(md|json|csv)$")) -> FileResponse:
-        from ..services.comparison import export_report
+    def shipment_report(shipment_id: str, format: str = Query("md", pattern="^(md|json|csv)$")) -> Response:
+        from ..services.comparison import build_comparison, export_report, render_report
 
+        if company_child:
+            content = render_report(build_comparison(settings, shipment_id), format)
+            return PlainTextResponse(content, headers={
+                "Content-Disposition": f'attachment; filename="Freight-Request-Comparison.{format}"'
+            })
         path = export_report(settings, shipment_id, fmt=format)
         return FileResponse(path, filename=Path(path).name, media_type="text/plain")
 
@@ -933,69 +1030,120 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/gmail/status")
     def gmail_status() -> dict[str, Any]:
         from ..services.gmail_sync import gmail_status
-        return gmail_status(settings)
+        result = gmail_status(settings)
+        if company_child:
+            from ..services.company_gmail import validate_configuration
+            try:
+                validate_configuration(settings)
+            except ConfigurationError as exc:
+                result["configured"] = False
+                result["configuration_message"] = str(exc)
+        return result
 
     @app.post("/api/gmail/reconnect")
     def gmail_reconnect_route() -> dict[str, Any]:
         """Re-attach the stored authorisation so a cleared workspace never forces a Google sign-in again."""
         from ..services.gmail_sync import gmail_reconnect
+        if company_child:
+            from ..services.company_gmail import validate_configuration
+            validate_configuration(settings)
         return {"ok": True, **gmail_reconnect(settings)}
 
+    def gmail_callback_uri() -> str:
+        if not company_child:
+            return "http://127.0.0.1:8765/api/gmail/oauth/callback"
+        from ..services.company_gmail import validate_configuration
+        validate_configuration(settings)
+        return settings.company_gmail_redirect_uri
+
     @app.post("/api/gmail/authorize")
-    def gmail_authorize(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    def gmail_authorize(request: Request, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+        from datetime import datetime, time as day_time, timezone
+        from hashlib import sha256
+        from zoneinfo import ZoneInfo
         from ..services.gmail_sync import gmail_authorization_url
-        redirect_uri = "http://127.0.0.1:8765/api/gmail/oauth/callback"
+
+        redirect_uri = gmail_callback_uri()
+        if company_child:
+            from urllib.parse import urlsplit
+            callback = urlsplit(redirect_uri)
+            if (callback.scheme, callback.netloc) != (request.url.scheme, request.url.netloc):
+                raise ValidationFailureError("Open the app at the origin configured for the Gmail callback.")
         if body.get("redirect_uri") not in (None, "", redirect_uri):
             raise ValidationFailureError("OAuth redirect URI must be exactly the configured callback URI")
+        cutoff = None
+        if company_child and body.get("start_date"):
+            try:
+                start = date.fromisoformat(str(body["start_date"]))
+                zone = ZoneInfo(settings.app_timezone)
+                if start > datetime.now(zone).date():
+                    raise ValueError
+                cutoff = datetime.combine(start, day_time.min, tzinfo=zone).astimezone(timezone.utc).isoformat()
+            except ValueError:
+                raise ValidationFailureError("Choose a valid initial sync date on or before today.") from None
+
         code_verifier = token_urlsafe(64)
         result = gmail_authorization_url(settings, redirect_uri, code_verifier)
         now = time.monotonic()
-        app.state.oauth_pending_states = {
-            pending_state: pending
-            for pending_state, pending in app.state.oauth_pending_states.items()
-            if pending[0] > now
-        }
-        app.state.oauth_pending_states[str(result["state"])] = (now + 600, code_verifier)
+        binding = sha256(request.cookies["freight_company"].encode()).digest() if company_child else None
+        with app.state.oauth_state_lock:
+            pending = app.state.oauth_pending_states
+            for key in [key for key, details in pending.items() if details[0] <= now]:
+                del pending[key]
+            if len(pending) >= 100:
+                raise ValidationFailureError("Too many pending Gmail connections. Try again in a few minutes.")
+            pending[str(result["state"])] = (now + 600, code_verifier, binding, cutoff)
         return result
 
     @app.get("/api/gmail/oauth/callback")
     def gmail_oauth_callback(
+        request: Request,
         code: str | None = Query(default=None),
         state: str | None = Query(default=None),
         error: str | None = Query(default=None),
-        error_description: str | None = Query(default=None),  # noqa: ARG001
     ) -> RedirectResponse:
+        from hashlib import sha256
+        from hmac import compare_digest
         from ..services.gmail_sync import gmail_oauth_callback
 
         def oauth_redirect(result: str) -> RedirectResponse:
-            return RedirectResponse(url=f"/app#/inbox?gmail_error={result}", status_code=303)
+            return RedirectResponse(url=f"/app#/inbox?gmail_error={result}", status_code=303,
+                                    headers={"Referrer-Policy": "no-referrer"})
 
-        if not state:
-            return oauth_redirect("invalid_state")
-        pending = app.state.oauth_pending_states.pop(state, None)
-        if pending is None:
-            return oauth_redirect("invalid_state")
-        expires_at, code_verifier = pending
+        with app.state.oauth_state_lock:
+            pending = app.state.oauth_pending_states.get(state)
+            if pending is None:
+                return oauth_redirect("invalid_state")
+            expires_at, code_verifier, binding, cutoff = pending
+            if company_child and not compare_digest(binding, sha256(request.cookies["freight_company"].encode()).digest()):
+                return oauth_redirect("invalid_state")
+            del app.state.oauth_pending_states[state]
         if time.monotonic() > expires_at:
             return oauth_redirect("expired_state")
         if error:
-            return oauth_redirect(error[:80])
+            return oauth_redirect("access_denied" if error == "access_denied" else "authorization_failed")
         if not code:
             return oauth_redirect("missing_code")
 
-        redirect_uri = "http://127.0.0.1:8765/api/gmail/oauth/callback"
         try:
-            gmail_oauth_callback(settings, code, redirect_uri, code_verifier)
-        except FreightAgentError:
-            return oauth_redirect("authorization_failed")
+            redirect_uri = gmail_callback_uri()
+            if company_child:
+                gmail_oauth_callback(settings, code, redirect_uri, code_verifier, sync_after_at=cutoff)
+                app.state.start_company_mailbox()
+            else:
+                gmail_oauth_callback(settings, code, redirect_uri, code_verifier)
         except Exception:
             return oauth_redirect("authorization_failed")
-        return RedirectResponse(url="/app#/inbox?gmail_connected=1", status_code=303)
+        return RedirectResponse(url="/app#/inbox?gmail_connected=1", status_code=303,
+                                headers={"Referrer-Policy": "no-referrer"})
 
     @app.post("/api/gmail/sync", status_code=200)
     def gmail_sync(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         """Synchronize in a job: receive the mailbox now; the background reader then works through it."""
         from ..services.gmail_sync import sync_and_read_gmail
+        if company_child:
+            from ..services.company_gmail import validate_configuration
+            validate_configuration(settings)
 
         def work(job) -> dict[str, Any]:
             job.progress = "receiving and queuing new mail…"
@@ -1012,7 +1160,7 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.gmail_sync import gmail_inbox
         return gmail_inbox(settings, limit)
 
-    def _analyze_gmail_message(message_row_id: str) -> dict[str, Any]:
+    def _analyze_gmail_message(message_row_id: str, *, retry_unresolved: bool = False) -> dict[str, Any]:
         """Analyze mail that arrived before automatic processing existed, in the background."""
         from ..services.gmail_sync import (analyze_inbound_quotation, ensure_message_quotation,
                                            process_inbound_reply)
@@ -1022,7 +1170,7 @@ def create_app(settings: Settings) -> FastAPI:
             from ..services.gmail_sync import gmail_message_detail
             detail = gmail_message_detail(settings, message_row_id)
             if detail["classification"] == "SUPPLIER_QUOTATION_REPLY":
-                return {"status": process_inbound_reply(settings, message_row_id)}
+                return {"status": process_inbound_reply(settings, message_row_id, retry_unresolved=retry_unresolved)}
             intake_id = ensure_message_quotation(settings, message_row_id)
             if intake_id is None:
                 return {"status": "not_a_quotation"}
@@ -1032,12 +1180,26 @@ def create_app(settings: Settings) -> FastAPI:
         return runner().submit("gmail-message-analysis", message_row_id, work,
                                max_seconds=_processing_budget_seconds(settings) * 2).as_dict()
 
+    @app.get("/api/gmail/messages/{message_row_id}/attachments/{attachment_id}")
+    def download_attachment(message_row_id: str, attachment_id: str) -> FileResponse:
+        from ..db.models import GmailAttachmentRow
+        with get_session(settings) as session:
+            item = session.get(GmailAttachmentRow, attachment_id)
+            if not item or item.message_id != message_row_id or not item.stored_path:
+                raise NotFoundError("Attachment unavailable")
+            path = Path(item.stored_path).resolve()
+            root = (settings.workspace_dir / "gmail_attachments").resolve()
+            if not path.is_file() or not path.is_relative_to(root):
+                raise NotFoundError("Attachment unavailable")
+            return FileResponse(path, filename=Path(item.filename).name, media_type="application/octet-stream",
+                                headers={"X-Content-Type-Options":"nosniff"})
+
     @app.get("/api/gmail/messages/{message_row_id}")
     def gmail_message_detail(message_row_id: str) -> dict[str, Any]:
         from ..services.gmail_sync import QUEUE_STATUSES, gmail_message_detail as read_message
 
         detail = read_message(settings, message_row_id)
-        if detail["intake_id"] is None and detail["classification"] in {
+        if not company_child and detail["intake_id"] is None and detail["classification"] in {
                 "NEW_QUOTATION", "SUPPLIER_QUOTATION_REPLY", "UNCERTAIN"}:
             # The background reader owns queued and reading mail; opening it must not start a second read.
             if detail["processing_status"] not in {*QUEUE_STATUSES, "analyzing"}:
@@ -1052,7 +1214,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/api/gmail/messages/{message_row_id}/analyze")
     def gmail_message_analyze(message_row_id: str) -> dict[str, Any]:
-        return {"ok": True, "job": _analyze_gmail_message(message_row_id)}
+        return {"ok": True, "job": _analyze_gmail_message(message_row_id, retry_unresolved=True)}
 
     @app.post("/api/gmail/messages/{message_row_id}/process-reply")
     def gmail_reply_process(message_row_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
@@ -1079,6 +1241,9 @@ def create_app(settings: Settings) -> FastAPI:
     @app.delete("/api/gmail/accounts/{account_id}")
     def gmail_disconnect(account_id: str) -> dict[str, Any]:
         from ..services.gmail_sync import gmail_disconnect
+        if company_child:
+            with app.state.oauth_state_lock:
+                app.state.oauth_pending_states.clear()
         return gmail_disconnect(settings, account_id)
 
     @app.get("/api/supplier-email-drafts")
@@ -1091,7 +1256,7 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.gmail_drafts import create_draft
         return create_draft(settings, recipient=str(body.get("recipient") or ""), cc=str(body.get("cc") or ""),
                             subject=str(body.get("subject") or ""), body=str(body.get("body") or ""),
-                            gmail_account_id=str(body.get("gmail_account_id") or ""),
+                            gmail_account_id=str(body.get("gmail_account_id") or ""), draft_type="correspondence",
                             quotation_register_id=body.get("quotation_register_id"),
                             supplier_master_id=body.get("supplier_master_id"),
                             gmail_thread_id=body.get("gmail_thread_id"))
@@ -1109,9 +1274,9 @@ def create_app(settings: Settings) -> FastAPI:
                           body=str(body.get("body") or ""))
 
     @app.post("/api/supplier-email-drafts/{draft_id}/approve")
-    def supplier_email_draft_approve(draft_id: str) -> dict[str, Any]:
+    def supplier_email_draft_approve(request: Request, draft_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         from ..services.gmail_drafts import approve_draft
-        return {"ok": True, "draft": approve_draft(settings, draft_id)}
+        return {"ok": True, "draft": approve_draft(settings, draft_id, actor=getattr(request.state,"company_identity",{}).get("id","admin"), revision=body.get("revision"))}
 
     @app.post("/api/supplier-email-drafts/{draft_id}/discard")
     def supplier_email_draft_discard(draft_id: str) -> dict[str, Any]:
@@ -1119,19 +1284,46 @@ def create_app(settings: Settings) -> FastAPI:
         return {"ok": True, "draft": discard_draft(settings, draft_id)}
 
     @app.post("/api/supplier-email-drafts/{draft_id}/reconcile")
-    def reconcile_email_delivery(draft_id: str, body: dict[str, Any]):
+    def reconcile_email_delivery(request: Request, draft_id: str):
         from ..services.gmail_send import reconcile_delivery
-        if not isinstance(body.get("delivered"), bool):
-            raise ValidationFailureError("Choose whether delivery was confirmed")
-        return reconcile_delivery(settings, draft_id, body["delivered"], str(body.get("message_id", "")), str(body.get("reason", "")))
+        if not settings.enable_gmail_send or settings.public_demo_mode:
+            raise ValidationFailureError("Gmail access is disabled.")
+        actor = getattr(request.state, "company_identity", {}).get("id", "admin")
+        return reconcile_delivery(settings, draft_id, actor=actor)
+
+    password_failures: dict[str, list[float]] = {}
+    password_lock = threading.Lock()
 
     @app.post("/api/supplier-email-drafts/{draft_id}/send")
-    def supplier_email_draft_send(draft_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-        if not settings.enable_gmail_send:
+    def supplier_email_draft_send(request: Request, draft_id: str, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+        if not settings.enable_gmail_send or settings.public_demo_mode:
             return JSONResponse(status_code=403, content={"ok": False, "error": "Email sending is disabled for this deployment."})
         from ..services.gmail_send import send_approved_draft
-        return send_approved_draft(settings, draft_id, str(body.get("confirmation") or ""),
-                                   str(body.get("idempotency_key") or ""))
+        from secrets import compare_digest
+        identity = getattr(request.state, "company_identity", None)
+        actor = identity["id"] if identity else "admin"
+        password = body.get("password")
+        if not isinstance(password, str) or not password:
+            raise ValidationFailureError("Enter your current Freight account password.")
+        with password_lock:
+            now = time.monotonic()
+            recent = [t for t in password_failures.get(actor, []) if now - t < 60]
+            if len(recent) >= 5:
+                return JSONResponse(status_code=429, content={"error": "Try again in one minute."})
+            if identity:
+                valid = any(item["membership_id"] == actor and item["id"] == settings.company_scope
+                            for item in app.state.company_registry.login(identity["email"], password))
+            else:
+                active = app.state.sessions.get(request.cookies.get("freight_session"), {})
+                valid = (configured_admin and active.get("username") == settings.admin_username
+                         and active.get("role") == "admin"
+                         and compare_digest(password.encode(), settings.admin_password.encode()))
+            if not valid:
+                password_failures[actor] = recent + [now]
+                return JSONResponse(status_code=403, content={"error": "Incorrect Freight account password."})
+            password_failures.pop(actor, None)
+        return send_approved_draft(settings, draft_id, True, str(body.get("idempotency_key") or ""),
+                                   actor=actor, revision=str(body.get("revision") or ""))
 
     # ------------------------------------------------------------- Supplier master and register
     @app.get("/api/supplier-master")
@@ -1144,9 +1336,19 @@ def create_app(settings: Settings) -> FastAPI:
         from ..services.comparison import compare_supplier_master_quotes
         from ..services.daily_comparison import accepted_offers
         report = compare_supplier_master_quotes(settings, arrival_date, set(quotation_id) if quotation_id else None, include_ready=True)
-        if arrival_date:
-            report["accepted_ids"] = sorted(accepted_offers(settings, arrival_date))
+        report["accepted_ids"] = sorted(accepted_offers(settings, arrival_date))
+        if settings.company_scope and not settings.public_demo_mode:
+            from ..services.comparison_followup import preview
+            from ..services.draft_language import language_for
+            language = language_for(settings)
+            for quote in report["quotes"]:
+                quote["followup_preview"] = preview(quote, language)
         return report
+
+    @app.post("/api/comparison/followup")
+    def comparison_followup(quotation_id: str = Body(embed=True)) -> dict:
+        from ..services.comparison_followup import prepare
+        return prepare(settings, quotation_id)
 
     @app.get("/api/comparison/daily/briefing")
     def daily_briefing(arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> dict:
@@ -1160,7 +1362,9 @@ def create_app(settings: Settings) -> FastAPI:
             raise ValidationFailureError("The public demo is read-only")
         session = app.state.sessions.get(request.cookies.get("freight_session")) or {}
         accept_offer(settings, arrival_date, str(body.get("quotation_id") or ""),
-                     session.get("username") or settings.admin_username or "Local administrator")
+                     getattr(request.state, "company_identity", {}).get("email") or session.get("username")
+                     or settings.admin_username or "Local administrator",
+                     expected_revision=body.get("revision"))
         return {"accepted": True}
 
     @app.get("/api/comparison/decisions")
@@ -1175,7 +1379,7 @@ def create_app(settings: Settings) -> FastAPI:
         if settings.public_demo_mode:
             raise ValidationFailureError("The public demo is read-only")
         session = app.state.sessions.get(request.cookies.get("freight_session")) or {}
-        actor = session.get("username") or settings.admin_username or "Local administrator"
+        actor = getattr(request.state, "company_identity", {}).get("email") or session.get("username") or settings.admin_username or "Local administrator"
         shipment = str(body.get("shipment_id") or "")
         action = body.get("action")
         if action == "create_shipment":
@@ -1185,11 +1389,14 @@ def create_app(settings: Settings) -> FastAPI:
                       ("reference", "origin", "destination", "cargo_description")}
             if any(not value or len(value) > 200 for value in fields.values()):
                 raise ValidationFailureError("Enter a request reference, origin, destination and cargo description (up to 200 characters each)")
-            created = create_shipment(settings, name=fields["reference"], **fields)
+            company = getattr(request.state, "company_identity", None)
+            currency = company["profile"]["currency"] if company else "EUR"
+            created = create_shipment(settings, name=fields["reference"], target_currency=currency, **fields)
             result = comparison_decisions(settings, arrival_date)
             return {**result, "created_shipment_id": str(created.id)}
-        if action == "link":
-            link_shipment(settings, str(body.get("proposal_id") or ""), shipment, actor)
+        if action in {"link", "reassign"}:
+            link_shipment(settings, str(body.get("proposal_id") or ""), shipment, actor,
+                          previous_id=body.get("previous_shipment_id"), reassign=action == "reassign")
         elif action == "select" and body.get("quotation_id"):
             expected = body.get("expected_ids")
             if not isinstance(expected, list) or not all(isinstance(item, str) for item in expected):
@@ -1222,7 +1429,7 @@ def create_app(settings: Settings) -> FastAPI:
         return {"explanation": phrase(settings, question="Explain the confirmed price recommendation.", findings=findings)}
 
     @app.get("/api/comparison/supplier-master/export.xlsx")
-    def supplier_master_comparison_export(arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> Response:
+    def supplier_master_comparison_export(request: Request, arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> Response:
         from urllib.parse import quote
 
         from ..services.comparison import compare_supplier_master_quotes
@@ -1231,6 +1438,7 @@ def create_app(settings: Settings) -> FastAPI:
         report = compare_supplier_master_quotes(settings, arrival_date, set(quotation_id) if quotation_id else None, include_ready=True)
         if not report["quotes"]:
             raise NotFoundError("No imported quotations for this arrival date")
+        report["brand"] = getattr(request.state, "company_identity", {}).get("profile", {}).get("name")
         routes = {f"{row['Origin_City']} to {row['Destination_City']}" for row in report["quotes"]
                   if row["Origin_City"] and row["Destination_City"]}
         filename = comparison_filename(arrival_date, next(iter(routes)) if len(routes) == 1 else None)
@@ -1239,6 +1447,21 @@ def create_app(settings: Settings) -> FastAPI:
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
         )
+
+    @app.get("/api/comparison/supplier-master/export.pdf")
+    def supplier_master_comparison_pdf(request: Request, arrival_date: date, quotation_id: list[str] | None = Query(default=None)) -> Response:
+        from ..services.comparison import compare_supplier_master_quotes
+        from ..services.daily_comparison import accepted_offers, findings
+        from ..services.procurement_pdf import export_procurement_pdf
+
+        report = compare_supplier_master_quotes(settings, arrival_date, set(quotation_id) if quotation_id else None, include_ready=True)
+        if not report["quotes"]:
+            raise NotFoundError("No quotations for this arrival date")
+        report["accepted_ids"] = accepted_offers(settings, arrival_date)
+        report["brand"] = getattr(request.state, "company_identity", {}).get("profile", {}).get("name")
+        return Response(export_procurement_pdf(report, arrival_date, findings(report)),
+                        media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="Freight-Comparison-{arrival_date.isoformat()}.pdf"'})
 
     @app.post("/api/supplier-master/{database_id}/sync")
     def supplier_master_sync(database_id: str) -> dict[str, Any]:
@@ -1260,11 +1483,11 @@ def create_app(settings: Settings) -> FastAPI:
     def action(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         return {"ok": True, **apply_action(settings, str(body.get("action") or ""), body)}
 
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.mount("/static", _serve_asset, name="static")
 
     @app.get("/", include_in_schema=False)
-    def overview() -> FileResponse:
-        return FileResponse(STATIC_DIR / "overview.html")
+    def home() -> RedirectResponse:
+        return RedirectResponse("/welcome", status_code=303)
 
     @app.get("/welcome", include_in_schema=False)
     def welcome() -> FileResponse:
@@ -1274,6 +1497,12 @@ def create_app(settings: Settings) -> FastAPI:
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    if not company_child:
+        from .demo import attach_guided_demo
+        attach_guided_demo(app)
+    if settings.company_pilot_enabled and not settings.public_demo_mode and not company_child:
+        from .company import attach_company_pilot
+        attach_company_pilot(app, settings)
     return app
 
 

@@ -1,0 +1,7 @@
+RFQ {'fields': {'origin': 'Baku', 'destination': 'Hamburg', 'cargo': 'General cargo', 'mode': 'Ocean freight', 'quantity': '1 container'}, 'missing': []}
+RFQ generation AI-assisted
+Aster ready_for_approval [] []
+Boreal ready_for_approval [] []
+Cedar ready_for_approval [] []
+Comparison [('Aster Forwarding', '2400'), ('Boreal Forwarding', '2450'), ('Cedar Forwarding', None)]
+Briefing AI summary

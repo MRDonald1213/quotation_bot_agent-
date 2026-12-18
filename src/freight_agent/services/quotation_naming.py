@@ -7,13 +7,16 @@ filename and subject stay untouched for traceability.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 # A route endpoint on a document is a full delivery address; people only need the city.
 _ADDRESS_NOISE = re.compile(
     r"(warehouse|terminal|depot|zone|street|str\.?|avenue|ave\.?|road|rd\.?|building|bldg\.?"
     r"|block|floor|industrial|logistics|office|no\.?)", re.I)
 _EMAIL_PREFIX = re.compile(r"^\s*(?:(?:re|fw|fwd|aw)\s*:\s*)+", re.I)
-_SUPPLIER_NOISE = re.compile(r"\b(llc|ltd|limited|inc|gmbh|a\.s|as|ojsc|jsc|company|cargo|freight)\b", re.I)
 _SYNTHETIC_NAME = re.compile(r"^gmail-[0-9a-z]+-(?:quotation|reply|body)\b", re.I)
 
 MAX_NAME_LENGTH = 90
@@ -83,24 +86,38 @@ def _display_filename(value: str | None) -> str:
     return "" if _SYNTHETIC_NAME.match(text) else text
 
 
-def name_for_intake(session, intake_id: str) -> str:
-    """What a list should call this document: who quoted, and from where to where."""
-    from ..db.models import CarrierRow, IntakeItemRow, QuotationRow
+def names_for_intakes(session: Session, intake_ids: Iterable[str]) -> dict[str, str]:
+    """Load display fields in batches, without fetching document bodies or evidence."""
+    from ..db.models import CarrierRow, IntakeItemRow as Intake, QuotationRow as Quote
 
-    intake = session.get(IntakeItemRow, intake_id)
-    if intake is None:
-        return "Quotation"
-    fallback = intake.subject or _display_filename(intake.original_filename)
-    quote = session.query(QuotationRow).filter(QuotationRow.intake_item_id == intake.id).first()
-    if quote is None:
-        if fallback:
-            return quotation_name(supplier=sender_label(intake.sender), fallback=fallback)
-        # Nothing has been understood about this document yet, so the only honest title is who
-        # sent it and when it arrived — otherwise several unanalysed emails share one label.
-        return unread_label(intake.sender, intake.created_at)
-    carrier = session.get(CarrierRow, quote.carrier_id) if quote.carrier_id else None
-    return quotation_name(supplier=carrier.name if carrier else sender_label(intake.sender),
-                          origin=quote.origin, destination=quote.destination, fallback=fallback)
+    ids = list(dict.fromkeys(intake_ids))
+    labels: dict[str, str] = {}
+    # Leave room under SQLite's parameter limit even on older builds.
+    for start in range(0, len(ids), 500):
+        stmt = (
+            select(Intake.id, Intake.subject, Intake.original_filename, Intake.sender, Intake.created_at,
+                   Quote.id, Quote.origin, Quote.destination, CarrierRow.name)
+            .outerjoin(Quote, Quote.intake_item_id == Intake.id)
+            .outerjoin(CarrierRow, CarrierRow.id == Quote.carrier_id)
+            .where(Intake.id.in_(ids[start:start + 500]))
+            .order_by(Intake.id, Quote.created_at, Quote.id)
+        )
+        for key, subject, filename, sender, created, quote_id, origin, destination, carrier in session.execute(stmt):
+            if key in labels:
+                continue
+            fallback = subject or _display_filename(filename)
+            if quote_id is None and not fallback:
+                labels[key] = unread_label(sender, created)
+            else:
+                labels[key] = quotation_name(
+                    supplier=carrier if carrier is not None else sender_label(sender),
+                    origin=origin, destination=destination, fallback=fallback,
+                )
+    return labels
+
+
+def name_for_intake(session: Session, intake_id: str) -> str:
+    return names_for_intakes(session, [intake_id]).get(intake_id, "Quotation")
 
 
 def unread_label(sender: str | None, created_at: str | None) -> str:
@@ -146,4 +163,4 @@ def name_for_quotation(session, quotation_id: str | None) -> str:
 
 
 __all__ = ["email_subject_label", "place", "quotation_name", "sender_label", "supplier_label",
-           "name_for_intake", "name_for_message", "name_for_quotation", "unread_label"]
+           "name_for_intake", "names_for_intakes", "name_for_message", "name_for_quotation", "unread_label"]

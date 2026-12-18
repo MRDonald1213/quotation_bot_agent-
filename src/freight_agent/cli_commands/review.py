@@ -20,7 +20,7 @@ def review(
     from ..api.app import create_app
 
     try:
-        app = create_app(settings)
+        app = create_app(settings.model_copy(update={"legacy_auth_required": True}))
     except ConfigurationError as exc:
         raise exc
     url = f"http://127.0.0.1:{port}/"

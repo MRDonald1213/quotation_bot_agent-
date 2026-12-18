@@ -5,7 +5,7 @@ from typing import Optional
 import typer
 
 from ..services.common import with_session
-from ..services.quotation_naming import name_for_intake
+from ..services.quotation_naming import name_for_intake, names_for_intakes
 from .common import Table, console, err_console, settings_or_exit, typed_errors
 
 
@@ -69,7 +69,7 @@ def list_(
     settings = settings_or_exit()
     with with_session(settings) as repos:
         items = repos.list_intakes(shipment_id, status)
-        names = {str(i.id): name_for_intake(repos.session, str(i.id)) for i in items}
+        names = names_for_intakes(repos.session, (str(i.id) for i in items))
     table = Table(title="intake items")
     for col in ("id", "quotation", "file", "source", "sha256", "classification", "confidence", "processing"):
         table.add_column(col)

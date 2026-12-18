@@ -90,33 +90,45 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
-  function pollJob(jobId, onUpdate) {
-    return new Promise((resolve, reject) => {
-      let ticks = 0;
-      const timer = setInterval(async () => {
-        let job;
-        try {
-          job = await get("/api/jobs/" + encodeURIComponent(jobId));
-        } catch (exc) {
-          clearInterval(timer);
-          reject(exc);
-          return;
-        }
-        ticks += 1;
-        if (onUpdate) onUpdate(job);
-        if (job.status === "succeeded") {
-          clearInterval(timer);
-          resolve(job);
-        } else if (job.status === "failed") {
-          clearInterval(timer);
-          reject(new ApiError(job.error || "the job failed", 500));
-        } else if (ticks > 600) {
-          clearInterval(timer);
-          reject(new ApiError("still running after 10 minutes; check `freight review` jobs", 408));
-        }
-      }, 1000);
-    });
+  // One live page at a time. Background Gmail synchronization belongs to the server.
+  let stopPolling;
+  function stopPagePoll() {
+    stopPolling?.();
+    stopPolling = undefined;
   }
 
-  global.api = { ApiError, get, post, remove, multipart, action, downloadBlob, pollJob };
+  function pollPage(refresh, delay) {
+    stopPagePoll();
+    let timer;
+    let pending = false;
+    let stopped = false;
+    function schedule() {
+      if (!stopped && !document.hidden && !pending) timer = setTimeout(tick, delay);
+    }
+    async function tick() {
+      if (pending || stopped || document.hidden) return;
+      pending = true;
+      try {
+        await refresh();
+      } catch {
+        // A transient failure is retried on the next tick.
+      } finally {
+        pending = false;
+        schedule();
+      }
+    }
+    function visibilityChanged() {
+      clearTimeout(timer);
+      if (!document.hidden) void tick();
+    }
+    document.addEventListener("visibilitychange", visibilityChanged);
+    stopPolling = () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+    schedule();
+  }
+
+  global.api = { ApiError, get, post, remove, multipart, action, downloadBlob, pollPage, stopPagePoll };
 })(window);

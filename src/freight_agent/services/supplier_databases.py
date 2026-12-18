@@ -3,9 +3,8 @@ from __future__ import annotations
 import csv
 import json
 import re
-import shutil
 import os
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
@@ -226,7 +225,7 @@ def infer_schema(path: Path) -> tuple[list[dict], int]:
 def row_payload(row: SupplierDatabaseRow) -> dict:
     return {
         "id": row.id,
-        "name": row.name,
+        "name": "Supplier Directory" if row.name == "Supplier Master Database" else row.name,
         "description": row.description,
         "category": row.category,
         "routing_aliases": json.loads(row.routing_aliases_json),

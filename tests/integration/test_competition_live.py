@@ -88,7 +88,7 @@ def test_additive_v16_migration_and_fields(settings):
     with get_session(settings) as session:
         versions = session.scalars(select(SchemaVersionRow.version)).all()
         quotation_columns = {column["name"] for column in inspect(session.connection()).get_columns("quotations")}
-    assert max(versions) == 16
+    assert 16 in versions and max(versions) == 17
     assert "archived_at" in quotation_columns
     assert "reject_reason_code" in quotation_columns
     assert ReviewStatus.archived.value == "archived"

@@ -190,6 +190,7 @@ def run_pilot(settings: Settings, *, send_draft=None, link_reply=None) -> dict:
     accept_offer(settings, arrival, winner, "test operator")
     accept_offer(settings, arrival, winner, "test operator")
     assert accepted_offers(settings, arrival) == {winner}
+    assert accepted_offers(settings, None) == {winner}
     with pytest.raises(ValidationFailureError):
         accept_offer(settings, arrival, quote_by_ref["COAST-01"]["Quotation_ID"], "test operator")
     return {"field_checks": checks, "confirmed_totals": manual_totals,
@@ -203,7 +204,7 @@ def test_professor_pilot(settings, tmp_path, fake_llm, monkeypatch):
     from unittest.mock import MagicMock
 
     settings = settings.model_copy(update={"supplier_master_csv_path": tmp_path / "Supplier_Master_Database.csv",
-                                          "enable_gmail_send": True})
+                                          "enable_gmail_send": True, "legacy_auth_required": True, "admin_username":"pilot","admin_password":"fixture-secret"})
     fake_llm.responses["You are a document classifier"] = {
         "is_freight_quote": True, "confidence": 0.99, "reason": "Pilot fixture",
         "document_type": "carrier_quote", "needs_human_review": False,
@@ -224,10 +225,11 @@ def test_professor_pilot(settings, tmp_path, fake_llm, monkeypatch):
                         lambda _: SimpleNamespace(expired=False))
     monkeypatch.setattr("freight_agent.services.gmail_send.build", lambda *args, **kwargs: gmail)
     with TestClient(create_app(settings)) as client:
+        assert client.post("/api/login",json={"username":"pilot","password":"fixture-secret"}).is_success
         def send_draft(draft_id):
             path = f"/api/supplier-email-drafts/{draft_id}/send"
-            payload = {"confirmation": "SEND", "idempotency_key": "pilot-draft"}
-            assert client.post(path, json={**payload, "confirmation": "NO"}).status_code == 400
+            payload = {"password": "fixture-secret", "revision":client.get(path[:-5]).json()["revision"], "idempotency_key": "pilot-draft"}
+            assert client.post(path, json={**payload, "password": ""}).status_code == 400
             result = client.post(path, json=payload)
             assert result.status_code == 200, result.text
             assert result.json()["sent_message_id"] == "fake-delivery"

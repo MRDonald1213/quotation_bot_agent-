@@ -6,7 +6,7 @@ from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text, UniqueCo
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 
 def utcnow_iso() -> str:
@@ -208,6 +208,15 @@ class SupplierQuotationActionRow(Base):
     created_csv_row_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(32))
     updated_at: Mapped[str] = mapped_column(String(32))
+
+
+class AssistantTurnRow(Base):
+    __tablename__ = "assistant_turns"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner: Mapped[str] = mapped_column(String(128), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    response_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(32))
 
 
 class SupplierChatRow(Base):

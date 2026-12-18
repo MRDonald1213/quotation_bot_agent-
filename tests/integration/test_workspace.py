@@ -210,8 +210,8 @@ def test_v8_migration_preserves_quotation_and_evidence(settings,quote):
             session.execute(text(f'ALTER TABLE supplier_email_drafts DROP COLUMN {column}'))
         session.execute(text('DELETE FROM schema_version WHERE version>=9'))
         session.commit()
-        assert init_schema(session)==['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16']
-        assert schema_status(session)==(True,16)
+        assert init_schema(session)==['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17']
+        assert schema_status(session)==(True,17)
         assert init_schema(session)==[]
     with with_session(settings) as repos:
         restored=repos.get_quotation(str(quote.id))
@@ -233,18 +233,18 @@ def test_human_send_idempotency_and_approval_invalidation(settings,monkeypatch):
     # Preparing/editing a draft must never contact Gmail.
     monkeypatch.setattr('freight_agent.services.gmail_drafts._credentials',lambda *_:pytest.fail('Draft preparation contacted Gmail'))
     draft=create_draft(settings,recipient='supplier@example.test',cc='',subject='Clarification',body='Please confirm the price.',gmail_account_id='test-account')
-    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],'SEND',draft['id'])
+    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],True,draft['id'])
     approve_draft(settings,draft['id'])
     save_draft(settings,draft['id'],recipient='supplier@example.test',cc='',subject='Updated clarification',body='Please confirm currency.')
-    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],'SEND',draft['id'])
+    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],True,draft['id'])
     approve_draft(settings,draft['id'])
     credentials=MagicMock();credentials.expired=False
     service=MagicMock();service.users().drafts().create().execute.return_value={'id':'remote-draft'}
     service.users().drafts().send().execute.return_value={'id':'remote-message'}
     monkeypatch.setattr('freight_agent.services.gmail_send._read_credentials',lambda *_:credentials)
     monkeypatch.setattr('freight_agent.services.gmail_send.build',lambda *_args,**_kwargs:service)
-    assert send_approved_draft(settings,draft['id'],'SEND',draft['id'])['status']=='sent'
-    assert send_approved_draft(settings,draft['id'],'SEND',draft['id'])['idempotent'] is True
+    assert send_approved_draft(settings,draft['id'],True,draft['id'])['status']=='sent'
+    assert send_approved_draft(settings,draft['id'],True,draft['id'])['idempotent'] is True
     assert service.users().drafts().send().execute.call_count==1
 
 
@@ -295,9 +295,39 @@ def test_uncertain_delivery_is_locked_until_human_reconciliation(settings,monkey
     draft=create_draft(settings,recipient='supplier@example.test',cc='',subject='Clarification',body='Please confirm price.',gmail_account_id='uncertain-account')
     approve_draft(settings,draft['id'])
     monkeypatch.setattr('freight_agent.services.gmail_send._read_credentials',lambda *_:(_ for _ in ()).throw(OSError('offline')))
-    with pytest.raises(ConfigurationError):send_approved_draft(settings,draft['id'],'SEND',draft['id'])
-    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],'SEND',draft['id'])
-    assert reconcile_delivery(settings,draft['id'],False,'','Checked Gmail Sent and confirmed no delivery')['status']=='draft'
+    with pytest.raises(ConfigurationError):send_approved_draft(settings,draft['id'],True,draft['id'])
+    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],True,draft['id'])
+    from freight_agent.services.gmail_drafts import get_draft
+    assert get_draft(settings, draft["id"])["status"] == "send_failed"
+    from unittest.mock import MagicMock
+    approve_draft(settings,draft["id"])
+    service=MagicMock()
+    service.users().drafts().create().execute.return_value={"id":"d"}
+    service.users().drafts().send().execute.side_effect=TimeoutError()
+    monkeypatch.setattr("freight_agent.services.gmail_send._read_credentials",lambda *_:MagicMock(expired=False))
+    monkeypatch.setattr("freight_agent.services.gmail_send.build",lambda *a,**k:service)
+    with pytest.raises(ConfigurationError):
+        send_approved_draft(settings,draft["id"],True,draft["id"])
+    assert get_draft(settings,draft["id"])["status"] == "pending_confirmation"
+    with pytest.raises(ValidationFailureError):
+        send_approved_draft(settings,draft["id"],True,draft["id"])
+    assert service.users().drafts().send().execute.call_count == 1
+    service.users().getProfile().execute.return_value={"emailAddress":"uncertain@example.test"}
+    messages=service.users().messages()
+    messages.list().execute.return_value={"messages":[]}
+    with pytest.raises(ConfigurationError):
+        reconcile_delivery(settings,draft["id"],actor="owner")
+    assert get_draft(settings,draft["id"])["status"] == "pending_confirmation"
+    import base64
+    from email import message_from_bytes
+    raw=service.users().drafts().create.call_args.kwargs["body"]["message"]["raw"]
+    reference=message_from_bytes(base64.urlsafe_b64decode(raw))["Message-ID"]
+    messages.list().execute.return_value={"messages":[{"id":"verified"}]}
+    messages.get().execute.return_value={"id":"verified","internalDate":"1735689600000","labelIds":["SENT"],
+        "payload":{"headers":[{"name":"Message-ID","value":reference},{"name":"To","value":"supplier@example.test"}]}}
+    assert reconcile_delivery(settings,draft["id"],actor="owner")["sent_message_id"]=="verified"
+    assert get_draft(settings,draft["id"])["sent_at"]=="2025-01-01T00:00:00+00:00"
+    assert service.users().drafts().send().execute.call_count==1
 
 
 def test_archive_is_read_only(settings,quote):
@@ -390,7 +420,7 @@ def test_sent_question_order_and_stale_send_guard(settings,quote,monkeypatch):
     values={'valid_until':'2099-01-01','pricing_unit':'shipment'}
     workspace.answer(settings,str(quote.id),turn['id'],', '.join(values[q['field']] for q in reordered))
     monkeypatch.setattr('freight_agent.services.gmail_send._read_credentials',lambda *_:pytest.fail('Stale send reached transport'))
-    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],'SEND',draft['id'])
+    with pytest.raises(ValidationFailureError):send_approved_draft(settings,draft['id'],True,draft['id'])
 
 
 def test_source_download_is_available_in_archive(settings,quote):

@@ -16,9 +16,11 @@ from ..config import Settings
 from ..db.engine import get_session
 from ..db.models import DestinationProposalRow, SupplierDatabaseRow, IntakeItemRow, AuditEventRow, utcnow_iso
 from ..domain.exceptions import NotFoundError, ValidationFailureError
+from . import draft_policy
+from .company_requirements import active_requirements, apply_validation, intake_checks, overlay
 
 logger = logging.getLogger("freight_agent.destination_proposals")
-DESTINATION_EXTRACTION_VERSION = "2026-12-08.3"
+DESTINATION_EXTRACTION_VERSION = "2026-12-16.1"
 _DURATION_VALUE = re.compile(
     r"\b\d+(?:\.\d+)?\s*(?:calendar\s+|business\s+|working\s+)?"
     r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?)\b", re.I,
@@ -64,7 +66,99 @@ def validated(field: dict, value: str) -> str | None:
     return _validate_field(field, value)
 
 
-def extract(settings: Settings, schema: list[dict], source: str) -> dict:
+# Restrict numeric splitting to a labelled freight rate, never a surcharge,
+# total, date, equipment quantity or unlabeled amount elsewhere in the email.
+_LIST_PREFIX = r"^[ \t]*(?:(?:[-*•]|\d{1,2}[.)])[ \t]+)?"
+_RATE_LINE = re.compile(
+    _LIST_PREFIX + r"(?:freight (?:rate|price)|quoted price)(?:[ \t]*\([^()\n]{1,120}\))?"
+    r"[ \t]*[:=][ \t]*(?P<Currency>[A-Z]{3})?[ \t]*"
+    r"(?P<Quoted_Price>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:[ \t]+(?P<after>(?!per\b)[A-Z]{3}))?"
+    r"(?:[ \t]+(?P<Pricing_Basis>per[ \t]+[\w/-]+(?:[ \t]+[\w/-]+){0,5}?))?"
+    r"(?:,[ \t]*excluding surcharges)?[.]?[ \t]*\r?$", re.I | re.M,
+)
+
+
+def _rate_candidates(name: str, source: str) -> dict[str, str]:
+    if name not in {"Quoted_Price", "Currency", "Pricing_Basis"}:
+        return {}
+    candidates = {}
+    for row in _RATE_LINE.finditer(source):
+        currency = row["Currency"] or row["after"]
+        if currency:
+            import pycountry
+            if (row["Currency"] and row["after"]) or not pycountry.currencies.get(alpha_3=currency.upper()):
+                continue
+        value = row[name] or (row["after"] if name == "Currency" else None)
+        if value:
+            candidates[value] = row[0].strip()
+    return candidates
+
+
+def _table_candidates(name: str, source: str) -> dict[str, str]:
+    """Read explicit freight table rows while keeping verbatim, possibly wrapped evidence."""
+    location = re.fullmatch(r"(Origin|Destination)_(City|Country)", name)
+    if location:
+        side, part = location.groups()
+        place = r"[^\W\d_][^\d,;:()\n\r|]{0,65}?"
+        label = ("(?:origin|place of receipt|pickup location|dispatch location)" if side == "Origin"
+                 else "(?:destination|final destination|place of delivery|delivery location|delivery destination)")
+        pattern = (rf"(?im)^[ \t]*{label}(?:[ \t]*[:=][ \t]*|[ \t]+)"
+                   rf"(?P<City>{place}),[ \t]*(?P<Country>{place})"
+                   rf"(?:[ \t]*\({side}\s+City:\s*(?P<city>{place});\s*"
+                   rf"{side}\s+Country:\s*(?P<country>{place})\))?[ \t]*$")
+        candidates = {}
+        for match in re.finditer(pattern, source):
+            for key in (part, part.lower()):
+                if match[key]:
+                    candidates[match[key].strip()] = match[0].strip()
+        for match in re.finditer(rf"(?im)^\[{side} City: (?P<City>[^,\n]+), Country: (?P<Country>[^\]\n]+)\]$", source):
+            candidates[match[part].strip()] = match[0]
+        return candidates
+    table_labels = {
+        "Transport_Mode": r"transport mode", "Cargo_Type": r"cargo type",
+        "Pricing_Basis": r"(?:pricing basis|rate basis)",
+        "Payment_Terms": r"(?:payment terms|payment conditions)",
+        "Fuel_Surcharge": r"fuel surcharge", "Fuel_Type": r"fuel type",
+        "Service_Type": r"service type", "Equipment_Type": r"equipment type",
+        "Quotation_Reference": r"quotation reference", "Quotation_Valid_Until": r"valid until",
+    }
+    if name == "Currency":
+        pattern = r"(?im)^[ \t]*currency[ \t]+([A-Z]{3})(?:[ \t]+\([€£$¥]\))?[ \t]*$"
+    elif name in table_labels:
+        pattern = rf"(?im)^[ \t]*{table_labels[name]}[ \t]+([^\s:=][^\n]*)$"
+    elif name == "Supplier_Name":
+        pattern = r"(?im)^[ \t]*(?:supplier|vendor|carrier) name[ \t]+([^\s:=][^\n]*)$"
+    elif name == "Delivery_Time":
+        pattern = (r"(?im)^[ \t]*(?:(?:estimated )?transit (?:duration|time|period)|delivery (?:time|duration|lead time)|shipping time|lead time)"
+                   r"[ \t]+(\d+(?:\.\d+)?(?:[ \t]*[-–][ \t]*\d+)?[ \t]+"
+                   r"(?:(?:calendar|business|working) )?(?:days?|hours?|hrs?|weeks?)(?:[ \t]+\(estimated\))?)[ \t]*$")
+    elif name == "Quoted_Price":
+        pattern = (r"(?im)^[ \t]*quoted price[ \t]+[€£$¥]?(\d+(?:,\d{3})*(?:\.\d+)?)"
+                   r"[ \t]+[A-Z]{3}(?:[ \t]+\(per [^()\n]+\))?[ \t]*$")
+    elif name == "Additional_Charges" and re.search(r"(?im)^additional charges[ \t]{2,}", source):
+        pattern = (r"(?im)^additional charges[ \t]{2,}([^\n]+"
+                   r"(?:\n[^\n:]{1,60}(?:fee|charge|surcharge):[ \t]+[^\n]+)*)")
+    elif name == "Additional_Charges":
+        pattern = (r"(?im)^[ \t]*additional charges[ \t]+(only additional charges:[^\n]+"
+                   r"(?:\n[ \t]*per[ \t]+[^\n]+)?)$")
+    else:
+        return {}
+    return {" ".join(m[1].split()): m[0].strip() for m in re.finditer(pattern, source)}
+
+
+def _source_excerpt(source: str, snippet: str) -> str:
+    if not snippet or snippet in source:
+        return snippet
+    # PDF line wrapping is insignificant, but words and punctuation must match.
+    tokens = snippet.split()
+    if not tokens or len(tokens) > 200:
+        return ""
+    match = re.search(r"\s+".join(map(re.escape, tokens)), source)
+    return match[0] if match else ""
+
+
+def extract(settings: Settings, schema: list[dict], source: str, *, reply: bool = False) -> dict:
     from .supplier_workflow import _normalize_aliases
     values, evidence, confidence, explanations, not_applicable = {}, {}, {}, {}, set()
     issues = []
@@ -73,6 +167,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                           "supplier_performance", "internal_risk_level"}
     normalize_label = lambda value: re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).strip()
     source_lines = source.splitlines()
+    labels = {normalize_label(alias) for field in schema for alias in _normalize_aliases(field)} | {"origin","destination","validity","specification","parameter","item","details"}
     # Explicit labelled values are deterministic. The configured model handles prose.
     for field in schema:
         name = field["name"]
@@ -80,8 +175,17 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
             continue
         matches = []
         for alias in _normalize_aliases(field):
-            matches.extend(re.finditer(r"(?im)^\s*" + re.escape(alias) + r"\s*[:=]\s*([^\n]+)", source))
+            matches.extend(re.finditer(r"(?im)" + _LIST_PREFIX + re.escape(alias) + r"[ \t]*[:=][ \t]*([^\s\n][^\n]*)", source))
         candidates = {match.group(1).strip(): match.group(0).strip() for match in matches}
+        candidates.update(_table_candidates(name, source))
+        for value, snippet in _rate_candidates(name, source).items():
+            # A label such as "Quoted price" can also be a schema alias.
+            candidates = {key: text for key, text in candidates.items() if text != snippet}
+            # An itemized basis can repeat the rate line's unit then add quantity/total details.
+            if name == "Pricing_Basis" and any(
+                    key.split(";", 1)[0].strip().casefold() == value.casefold() for key in candidates):
+                continue
+            candidates[value] = snippet
         # PDF parsers often preserve a form as a label line followed by a value
         # line. Accept that shape only when the next non-empty line validates for
         # this field, and retain both lines as the exact evidence excerpt.
@@ -95,7 +199,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                     continue
                 if candidate.startswith("[") and candidate.endswith("]"):
                     continue
-                if normalize_label(candidate) in normalized_aliases:
+                if normalize_label(re.split("[:=]", candidate, maxsplit=1)[0]) in labels:
                     break
                 valid = validated(field, candidate)
                 if valid is not None:
@@ -129,7 +233,16 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                  if field.get("scope") not in {"supplier_master", "system"}
                  and field["name"].casefold() not in performance_fields]
     if remaining:
-        output = run_extraction(settings, remaining, source)
+        try:
+            output = run_extraction(settings, remaining, source)
+        except Exception as exc:
+            if not reply or not (values or not_applicable):
+                raise
+            # Retain explicit answers, but don't interpret an extraction failure
+            # for the other fields as proof that they were left unanswered.
+            from ..domain.destination import SchemaExtraction
+            issues.append("extraction_failed:" + type(exc).__name__)
+            output = SchemaExtraction(fields=[])
         allowed = {field["name"]: field for field in remaining}
         for note in output.issues:
             model_notes.append(note)
@@ -143,7 +256,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                 continue
             seen.add(item.field)
             if item.not_applicable:
-                snippet = item.snippet or ""
+                snippet = _source_excerpt(source, item.snippet or "")
                 if item.value is None and snippet and snippet in source and _explicit_not_applicable(snippet):
                     not_applicable.add(item.field)
                     evidence[item.field] = snippet
@@ -154,7 +267,7 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
                 continue
             if item.value is None:
                 continue
-            snippet = item.snippet or ""
+            snippet = _source_excerpt(source, item.snippet or "")
             compact = lambda value: re.sub(r"[\s,]", "", value).casefold()
             valid = validated(allowed[item.field], item.value)
             if item.field == "Delivery_Time" and valid is None:
@@ -218,14 +331,15 @@ def extract(settings: Settings, schema: list[dict], source: str) -> dict:
 
 
 def payload(row: DestinationProposalRow, database: SupplierDatabaseRow, intake: IntakeItemRow) -> dict:
+    result = json.loads(row.result_json)
     return {"id": row.id, "intake_id": row.intake_id, "database_id": row.database_id,
-        "database_name": database.name, "source_name": intake.original_filename,
-        "status": row.status, "schema": json.loads(row.schema_json),
+        "database_name": database.name.replace("Supplier Master Database", "Supplier Directory"), "source_name": intake.original_filename,
+        "status": row.status, "schema": result.get("requirements_schema") or json.loads(row.schema_json),
         "database_active": database.status == "active",
         "schema_current": database.status == "active" and
                           json.loads(row.schema_json) == json.loads(database.schema_json),
         "created_at": row.created_at, "updated_at": row.updated_at,
-        **json.loads(row.result_json)}
+        **result}
 
 
 def list_proposals(settings: Settings, *, refresh_routes: bool = True) -> list[dict]:
@@ -254,13 +368,23 @@ def get_proposal(settings: Settings, proposal_id: str) -> dict:
         database = session.get(SupplierDatabaseRow, row.database_id)
         intake = session.get(IntakeItemRow, row.intake_id)
         current = payload(row, database, intake)
+        if settings.company_scope and not intake.gmail_message_id:
+            from .supplier_workflow import clarification_preview
+            from .draft_language import language_for
+            current["clarification_preview"] = clarification_preview(current, language_for(settings))
+        current["schema_current"] = (current["schema_current"]
+                                     and current.get("extraction_version") == DESTINATION_EXTRACTION_VERSION
+                                     and active_requirements(settings)[0] == current.get("requirements_version", ""))
+        current["source"] = {"sender": intake.sender, "subject": intake.subject,
+                             "message_id": intake.gmail_message_id, "received": intake.received_at or intake.created_at,
+                             "size": intake.file_size_bytes, "text": intake.raw_text}
         previous = session.execute(select(DestinationProposalRow, SupplierDatabaseRow).join(
             SupplierDatabaseRow, DestinationProposalRow.database_id == SupplierDatabaseRow.id
         ).where(DestinationProposalRow.intake_id == row.intake_id,
                 DestinationProposalRow.id != row.id
         ).order_by(*DestinationProposalRow.newest_first())).all()
         current["previous_versions"] = [{"id": item.id, "status": item.status,
-            "database_name": old_database.name, "created_at": item.created_at,
+            "database_name": old_database.name.replace("Supplier Master Database", "Supplier Directory"), "created_at": item.created_at,
             "updated_at": item.updated_at,
             "schema_current": old_database.status == "active" and
                               json.loads(item.schema_json) == json.loads(old_database.schema_json)}
@@ -281,7 +405,8 @@ def reanalyze(settings: Settings, proposal_id: str, progress=None) -> dict:
 
 
 def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_text: str,
-                  source_name: str = "Supplier reply", *, manual_link: bool = False) -> dict:
+                  source_name: str = "Supplier reply", *, manual_link: bool = False,
+                  retry_unresolved: bool = False) -> dict:
     """Apply a supplier answer to its original proposal and retain reply evidence."""
     from ..db.models import GmailMessageRow
 
@@ -291,19 +416,33 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
         if row is None or message is None:
             raise NotFoundError("Original quotation or supplier reply not found")
         original = json.loads(row.result_json or "{}")
-        if any(event.get("gmail_message_id") == message_id for event in original.get("reply_history", [])):
+        history_entries = original.get("reply_history", [])
+        latest_unanswered = (history_entries and history_entries[-1].get("gmail_message_id") == message_id
+                             and not history_entries[-1].get("updated_fields") and row.status == "needs_information")
+        replay = bool(latest_unanswered and (
+            (message.processing_status == "analyzing" and history_entries[-1].get("text") == reply_text)
+            or (retry_unresolved and message.processing_status == "needs_information")))
+        if not replay and (retry_unresolved or any(
+                event.get("gmail_message_id") == message_id for event in history_entries)):
             return {"updated_fields": [], "status": row.status, "drafts": []}
-        schema = json.loads(row.schema_json or "[]")
+        schema = original.get("requirements_schema") or json.loads(row.schema_json or "[]")
+        if active_requirements(settings)[0] != original.get("requirements_version", ""):
+            raise ValidationFailureError("Company requirements changed. Reanalyze this quotation before applying a reply.")
         awaiting = set(original.get("missing", [])) | set(original.get("uncertain", []))
         targets = [field for field in schema if field.get("name") in awaiting and
                    field.get("scope") not in {"supplier_master", "system"}]
         intake_id = row.intake_id
         current_status = row.status
-    if not targets or not reply_text.strip():
-        status = "reply_needs_review" if targets else "reply_merged"
+        from .reply_confirmation import question_context, confirmation_score
+        context = question_context(session, message, proposal_id, original, targets)
+        routine = draft_policy.routine_reason(message.sender or "", message.subject or "", reply_text,
+                                               attachment="[Attachment: " in reply_text)
+    if routine or not targets or not reply_text.strip():
+        status = "ignored" if routine else "reply_needs_review" if targets else "reply_merged"
         with get_session(settings) as session:
             message = session.get(GmailMessageRow, message_id)
             message.processing_status = status
+            draft_policy.audit(session, message_id, draft_policy.skip(routine or "no_targets_or_empty_reply"), proposal_id)
             session.add(AuditEventRow(id=str(uuid4()), entity_type="destination_proposal", entity_id=proposal_id,
                 action="supplier_reply_linked", details_json=json.dumps({"gmail_message_id": message_id,
                     "status": status, "proposal_status": current_status,
@@ -311,7 +450,35 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             session.commit()
         outcome = {"updated_fields": [], "status": status, "drafts": []}
     else:
-        reply_result = extract(settings, targets, reply_text)
+        score = confirmation_score(settings, context, reply_text)
+        confirmed = context if score else None
+        if confirmed:
+            name = confirmed["field"]
+            reply_result = {"values": {name: confirmed["confirmed_value"]}, "confidence": {name: score},
+                            "evidence": {name: reply_text.strip()},
+                            "explanations": {name: "Supplier confirmed the value in the sent question."}}
+        else:
+            try:
+                reply_result = {} if score == 0 else extract(settings, targets, reply_text, reply=True)
+            except Exception as exc:
+                with get_session(settings) as session:
+                    draft_policy.audit(session, message_id,
+                        draft_policy.skip("extraction_failed:" + type(exc).__name__, 0.0), proposal_id)
+                    session.commit()
+                raise
+        # Decide outside the write transaction. Only grounded, unambiguous
+        # progress can justify following up about the remaining requested fields.
+        requested = {f["name"] for f in targets
+                     if f.get("company_rule", {}).get("request_if_missing", "true") == "true"}
+        answers = {name for name, value in reply_result.get("values", {}).items()
+                   if value and (reply_result["confidence"].get(name) or 0) >= .70
+                   and name not in reply_result.get("uncertain", [])}
+        answers.update(reply_result.get("not_applicable", []))
+        if replay and not answers:
+            return {"updated_fields": [], "status": current_status, "drafts": []}
+        failure = next((issue for issue in reply_result.get("issues", []) if issue.startswith("extraction_failed:")), None)
+        decision = (draft_policy.skip(failure, 0.0) if failure else
+                    draft_policy.decide(settings, reply_text, requested - answers, answered=answers))
         now = utcnow_iso()
         updated_fields: list[str] = []
         with get_session(settings) as session:
@@ -322,12 +489,19 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             if row.status not in {"needs_information", "ready_for_approval", "approved"}:
                 raise ValidationFailureError("The quotation changed while the reply was being analyzed")
             current = json.loads(row.result_json or "{}")
-            if any(event.get("gmail_message_id") == message_id for event in current.get("reply_history", [])):
+            message = session.get(GmailMessageRow, message_id)
+            if not message:
+                raise NotFoundError("Supplier reply not found")
+            if not replay and any(event.get("gmail_message_id") == message_id for event in current.get("reply_history", [])):
                 return {"updated_fields": [], "status": row.status, "drafts": []}
-            if message.processing_status in {"ready_for_approval", "needs_information", "imported", "approved"}:
+            if not replay and message.processing_status in {"ready_for_approval", "needs_information", "imported", "approved"}:
                 return {"updated_fields": [], "status": message.processing_status, "drafts": []}
             if current != original:
                 raise ValidationFailureError("The quotation changed while the reply was being analyzed. Retry the reply.")
+            if confirmed and question_context(session, message, proposal_id, current, targets) != confirmed:
+                raise ValidationFailureError("The confirmation question changed. Review the supplier reply.")
+            if replay:
+                current["reply_history"].pop()
             values = current.setdefault("values", {})
             evidence = current.setdefault("evidence", {})
             confidence = current.setdefault("confidence", {})
@@ -342,11 +516,14 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
                 if not snippet or snippet not in reply_text:
                     continue
                 score = 0.50 if score is None else float(score)
+                if name in reply_result.get("uncertain", []):
+                    score = min(score, .50)
                 previous = values.get(name)
                 values[name] = value
                 if name in current.get("not_applicable", []):
                     current["not_applicable"].remove(name)
-                evidence[name] = snippet
+                if not confirmed:
+                    evidence[name] = snippet
                 confidence[name] = score
                 explanations[name] = reply_result.get("explanations", {}).get(name) or \
                     "Supplier reply explicitly supplied this value; confidence is grounded in the reply excerpt."
@@ -354,7 +531,7 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
                 history.setdefault(name, []).append({"filename": source_name, "snippet": snippet,
                     "confidence": score, "received_at": message.sent_at or now,
                     "source_type": "supplier_reply", "gmail_message_id": message.id,
-                    "previous_value": previous if previous != value else None})
+                    **(confirmed or {}), "previous_value": previous if previous != value else None})
                 updated_fields.append(name)
             for name in reply_result.get("not_applicable", []):
                 snippet = reply_result.get("evidence", {}).get(name)
@@ -375,8 +552,8 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
                 updated_fields.append(name)
             resolved = {name for name in updated_fields if statuses.get(name) in
                         {"high_confidence", "not_applicable"}}
-            current["uncertain"] = sorted(name for name, score in confidence.items()
-                                          if score is None or score < 0.70)
+            current["uncertain"] = sorted((set(current.get("uncertain", [])) - resolved) |
+                                          {name for name, score in confidence.items() if score is None or score < 0.70})
             required = {field["name"] for field in schema if field.get("required") and
                         field.get("scope") not in {"supplier_master", "system"}}
             not_applicable = set(current.get("not_applicable", []))
@@ -402,36 +579,60 @@ def process_reply(settings: Settings, proposal_id: str, message_id: str, reply_t
             current.setdefault("reply_history", []).append({"gmail_message_id": message.id,
                 "gmail_thread_id": message.gmail_thread_id, "source_name": source_name,
                 "received_at": message.sent_at or now, "text": reply_text,
+                **({"previous_analysis": history_entries[-1]} if replay else {}),
                 "updated_fields": updated_fields, "extraction_issues": reply_result.get("issues", []),
                 "model_notes": reply_result.get("model_notes", [])})
             current["questions"] = ["Please provide " + field.get("label", field["name"]) + "."
                                     for field in schema if field["name"] in current["missing"]]
+            if current.get("requirements_schema"):
+                apply_validation(current, schema)
             current["values"]["Extraction_Confidence_JSON"] = json.dumps(confidence, ensure_ascii=False)
             current["values"]["Extraction_Evidence_JSON"] = json.dumps(history, ensure_ascii=False)
+            if settings.company_scope and "Supplier_Name" in updated_fields:
+                from .supplier_identity import resolve
+                resolve(settings, session, session.get(IntakeItemRow, intake_id), row.id, current)
             current["values"]["Extraction_Notes"] = "; ".join(current.get("issues", []))
             status = "ready_for_approval" if not current["missing"] and not current["uncertain"] and not current.get("issues") else "needs_information"
+            still_open = set(current["missing"]) | set(current["uncertain"])
+            if decision.should_create_draft and (
+                    not (requested & still_open) or not (resolved - still_open)
+                    or current.get("supplier_match", {}).get("status") == "conflict"):
+                decision = draft_policy.skip("no_validated_action")
+            current["draft_decision"] = decision.model_dump()
+            current["reply_history"][-1]["draft_decision"] = decision.model_dump()
+            draft_policy.audit(session, message.id, decision, proposal_id)
+            from .supplier_workflow import retire_answered_drafts
+            retire_answered_drafts(session, proposal_id, current)
             row.result_json = json.dumps(current, ensure_ascii=False)
             row.status = status
             row.updated_at = now
             message.processing_status = status
             intake = session.get(IntakeItemRow, intake_id)
             if intake:
+                source = session.get(GmailMessageRow, intake.gmail_message_id) if intake.gmail_message_id else None
+                if source and source.processing_status in {"needs_information", "draft_ready", "analyzing"}:
+                    source.processing_status = status
+                if settings.company_scope and status == "ready_for_approval":
+                    from .comparison_decisions import assign_pilot_request
+                    assign_pilot_request(session, intake, current, "Supplier reply")
+                    row.result_json = json.dumps(current, ensure_ascii=False)
                 intake.processing_status = "processed" if status == "ready_for_approval" else "needs_review"
             session.add(AuditEventRow(id=str(uuid4()), entity_type="destination_proposal", entity_id=row.id,
                 action="supplier_reply_processed", details_json=json.dumps({"gmail_message_id": message.id,
                     "updated_fields": updated_fields, "status": status,
-                    "association": "manual" if manual_link else "automatic"}), created_at=now))
+                    "retry": replay, "association": "manual" if manual_link else "automatic"}), created_at=now))
             session.commit()
-            outcome = {"updated_fields": updated_fields, "status": status}
+            outcome = {"updated_fields": updated_fields, "status": status, "drafts": []}
+        if not decision.should_create_draft:
+            return outcome
         try:
             with get_session(settings) as session:
                 row = session.get(DestinationProposalRow, proposal_id)
                 database = session.get(SupplierDatabaseRow, row.database_id)
                 intake = session.get(IntakeItemRow, row.intake_id)
                 refreshed = payload(row, database, intake)
-            outcome["drafts"] = __import__("freight_agent.services.supplier_workflow", fromlist=[
-                "generate_proposal_clarification_drafts"]).generate_proposal_clarification_drafts(
-                    settings, proposal_id, refreshed)
+            from .supplier_workflow import generate_proposal_clarification_drafts
+            outcome["drafts"] = generate_proposal_clarification_drafts(settings, proposal_id, refreshed)
         except Exception as exc:  # a supplier reply is retained even if draft preparation fails
             logger.warning("follow-up clarification drafts were not prepared for proposal %s: %s",
                            proposal_id, type(exc).__name__)
@@ -446,6 +647,7 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
         if not intake:
             raise NotFoundError("Source document not found")
         source = intake.raw_text
+        gmail_id = intake.gmail_message_id if intake.source_type in {"gmail_body", "gmail_attachment"} else None
         source_hash = hashlib.sha256(source.encode()).hexdigest()
         from ..db.models import SourceDocumentRow
         parse_errors = session.query(SourceDocumentRow).filter_by(intake_item_id=intake_id).filter(SourceDocumentRow.parse_error.is_not(None)).all()
@@ -495,9 +697,10 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
             intake.classification_reason = "Verified quotation, but no destination matched. " + (considered or "No active supplier databases are configured.")
         session.commit()
     results = []
+    requirements_version, requirements = active_requirements(settings)
     for target, schema_json, name in databases:
         revision_key = hashlib.sha256(
-            (source_hash + schema_json + DESTINATION_EXTRACTION_VERSION).encode()).hexdigest()
+            (source_hash + schema_json + DESTINATION_EXTRACTION_VERSION + requirements_version).encode()).hexdigest()
         if progress:
             progress("Extracting fields for " + name)
         with get_session(settings) as session:
@@ -505,6 +708,11 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                 DestinationProposalRow.intake_id == intake_id,
                 DestinationProposalRow.database_id == target,
             ).order_by(*DestinationProposalRow.newest_first()).limit(1))
+            if (previous and previous.status == "imported" and previous.source_hash == source_hash
+                    and previous.schema_json == schema_json
+                    and json.loads(previous.result_json).get("requirements_version", "") == requirements_version):
+                results.append(payload(previous, session.get(SupplierDatabaseRow, target), session.get(IntakeItemRow, intake_id)))
+                continue
             previous_values = json.loads(previous.result_json or "{}").get("values", {}) if previous else {}
             old = session.scalar(select(DestinationProposalRow).where(
                 DestinationProposalRow.intake_id == intake_id, DestinationProposalRow.database_id == target, DestinationProposalRow.revision_key == revision_key))
@@ -517,28 +725,30 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
         try:
             if len(source) > settings.max_text_chars:
                 raise ValidationFailureError("Source exceeds extraction context limit")
-            schema = json.loads(schema_json)
+            schema = overlay(json.loads(schema_json), requirements)
             result = extract(settings, schema, source)
-            # Metadata is not quotation evidence. A matched supplier contributes only
-            # supplier-level attributes; old quotations never fill a new offer.
-            from .supplier_workflow import _match_database_record
-            with get_session(settings) as context:
-                database_row = context.get(SupplierDatabaseRow, target)
-                supplier_values, supplier_evidence, existing_supplier = _match_database_record(
-                    schema, result["values"], source, database_row)
-                if existing_supplier:
-                    for key, value in supplier_values.items():
-                        if schema_by_name := next((f for f in schema if f["name"] == key), None):
-                            if schema_by_name.get("scope") == "supplier_master":
-                                result["values"][key] = value
-                                result["evidence"][key] = supplier_evidence.get(key, "Existing supplier master record")
-                                result["field_status"][key] = "supplier_master"
-                    if not result["values"].get("Supplier_Name") and supplier_values.get("Supplier_Name"):
-                        result["values"]["Supplier_Name"] = supplier_values["Supplier_Name"]
-                        result["field_status"]["Supplier_Name"] = "supplier_master"
-                        result["missing"] = [name for name in result["missing"] if name != "Supplier_Name"]
-                elif result["values"].get("Supplier_Name") and not result["values"].get("Supplier_ID"):
-                    result["values"]["Supplier_ID"] = "SUP-" + uuid4().hex[:8].upper()
+            if requirements:
+                result.update(requirements_schema=schema, requirements_version=requirements_version)
+                apply_validation(result, schema)
+            if not settings.company_scope:
+                from .supplier_workflow import _match_database_record
+                with get_session(settings) as context:
+                    database_row = context.get(SupplierDatabaseRow, target)
+                    supplier_values, supplier_evidence, existing_supplier = _match_database_record(
+                        schema, result["values"], source, database_row)
+                    if existing_supplier:
+                        for key, value in supplier_values.items():
+                            if schema_by_name := next((f for f in schema if f["name"] == key), None):
+                                if schema_by_name.get("scope") == "supplier_master":
+                                    result["values"][key] = value
+                                    result["evidence"][key] = supplier_evidence.get(key, "Existing supplier master record")
+                                    result["field_status"][key] = "supplier_master"
+                        if not result["values"].get("Supplier_Name") and supplier_values.get("Supplier_Name"):
+                            result["values"]["Supplier_Name"] = supplier_values["Supplier_Name"]
+                            result["field_status"]["Supplier_Name"] = "supplier_master"
+                            result["missing"] = [name for name in result["missing"] if name != "Supplier_Name"]
+                    elif result["values"].get("Supplier_Name") and not result["values"].get("Supplier_ID"):
+                        result["values"]["Supplier_ID"] = "SUP-" + uuid4().hex[:8].upper()
             result["values"]["Quotation_ID"] = (previous_values.get("Quotation_ID")
                                                 or "QID-" + uuid4().hex[:12].upper())
             with get_session(settings) as context:
@@ -569,6 +779,18 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                 if check.query(SourceDocumentRow).filter(SourceDocumentRow.intake_item_id == intake_id, SourceDocumentRow.parse_error.is_not(None)).count():
                     result["issues"].append("One or more source documents could not be parsed")
             status = "ready_for_approval" if not result["missing"] and not result.get("uncertain") and not result["issues"] and any(result["values"].values()) else "needs_information"
+            if gmail_id:
+                requested = {f["name"] for f in schema
+                             if f.get("company_rule", {}).get("request_if_missing", "true") == "true"}
+                outstanding = requested & (set(result["missing"]) | set(result["uncertain"]))
+                structured = all(result["confidence"].get(k) == .99 for k in
+                                 ("Supplier_Name", "Quotation_Reference", "Origin_City", "Destination_City"))
+                if verdict is not None and verdict.document_type != "carrier_quote":
+                    decision = draft_policy.skip("not_a_verified_carrier_quote", 0.0)
+                else:
+                    decision = draft_policy.decide(settings, source, outstanding,
+                        offer_confidence=classified.classification_confidence if structured else None)
+                result["draft_decision"] = decision.model_dump()
         except Exception as exc:
             # A failed model call for one destination must not prevent the others.
             result = {"values": {}, "evidence": {}, "missing": [], "issues": ["Extraction failed: " + type(exc).__name__]}
@@ -601,7 +823,7 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                 if superseded_ids:
                     superseded_drafts = session.scalars(select(SupplierEmailDraftRow).where(
                         SupplierEmailDraftRow.destination_proposal_id.in_(superseded_ids),
-                        SupplierEmailDraftRow.status.in_(["draft", "approved"]),
+                        SupplierEmailDraftRow.status.in_(["draft", "approved", "send_failed"]),
                     )).all()
                     for draft in superseded_drafts:
                         draft.status = "cancelled"
@@ -611,6 +833,17 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
                             details_json=json.dumps({"replacement_intake_id": intake_id,
                                                      "replacement_database_id": target}),
                             created_at=now))
+            if settings.company_scope and status != "failed":
+                from .supplier_identity import resolve
+                resolve(settings, session, session.get(IntakeItemRow, intake_id), row.id, result)
+                if result["issues"] or result["missing"]:
+                    status = "needs_information"
+                result["initial_checks"] = intake_checks(result, schema)
+            if settings.company_scope and status == "ready_for_approval":
+                from .comparison_decisions import assign_pilot_request
+                assign_pilot_request(session, session.get(IntakeItemRow, intake_id), result, "Automatic request grouping")
+            if gmail_id and "draft_decision" in result:
+                draft_policy.audit(session, gmail_id, draft_policy.DraftDecision(**result["draft_decision"]), row.id)
             row.schema_json, row.source_hash, row.result_json, row.status, row.updated_at = schema_json, source_hash, json.dumps(result), status, now
             session.add(AuditEventRow(id=str(uuid4()), entity_type="destination_proposal", entity_id=row.id,
                 action="extracted", details_json=json.dumps({"database_id": target, "status": status,
@@ -648,6 +881,10 @@ def process(settings: Settings, intake_id: str, database_id: str | None = None, 
     # Generate or refresh drafts for new and previously saved proposals. This also
     # repairs a past run where extraction succeeded but draft persistence did not.
     for proposal_payload in results:
+        if (proposal_payload["status"] != "needs_information"
+                or not proposal_payload.get("draft_decision", {}).get("should_create_draft", True)):
+            proposal_payload["drafts"] = []
+            continue
         try:
             from .supplier_workflow import generate_proposal_clarification_drafts
             proposal_payload["drafts"] = generate_proposal_clarification_drafts(
@@ -682,6 +919,15 @@ def decide(settings: Settings, proposal_id: str, operation: str) -> dict:
         if database.status != "active" or database.schema_json != row.schema_json or hashlib.sha256(intake.raw_text.encode()).hexdigest() != row.source_hash:
             raise ValidationFailureError("Source or destination schema changed; reprocess before approval")
         result = json.loads(row.result_json)
+        if operation in {"approve", "import"} and active_requirements(settings)[0] != result.get("requirements_version", ""):
+            raise ValidationFailureError("Company requirements changed. Reanalyze this quotation before approving or importing it.")
+        if operation in {"approve", "import"} and settings.company_scope:
+            if result.get("supplier_match", {}).get("status") == "conflict":
+                raise ValidationFailureError("Confirm the supplier before continuing.")
+            from .company_requirements import strict_mode
+            from .company_desk import review_key, strict_review_needed
+            if strict_mode(settings) and strict_review_needed(result) and result.get("strict_review") != review_key(result):
+                raise ValidationFailureError("Record an additional source check in Approvals before continuing.")
         if operation == "approve":
             if row.status not in {"ready_for_approval", "approved"}:
                 raise ValidationFailureError("Only validated, complete proposals can be approved")
@@ -691,9 +937,13 @@ def decide(settings: Settings, proposal_id: str, operation: str) -> dict:
         else:
             if row.status != "approved":
                 raise ValidationFailureError("Approve this destination record before import")
-            from .comparison_decisions import match_explicit_shipment
-            match_explicit_shipment(session, intake)
-            values = {key: value or "" for key, value in result["values"].items()}
+            from .comparison_decisions import assign_pilot_request, match_explicit_shipment
+            if settings.company_scope:
+                assign_pilot_request(session, intake, result, "Automatic request grouping")
+            else:
+                match_explicit_shipment(session, intake)
+            columns = {field["name"] for field in json.loads(row.schema_json)}
+            values = {key: value or "" for key, value in result["values"].items() if key in columns}
             _, backup = _append_row(settings, database, values)
             result["backup_filename"] = Path(backup).name
             row.result_json = json.dumps(result)
@@ -717,3 +967,36 @@ def decide(settings: Settings, proposal_id: str, operation: str) -> dict:
         from .supplier_master import sync_supplier_master
         sync_supplier_master(settings, imported_database_id)
     return result_payload
+
+def confirm_supplier(settings: Settings, proposal_id: str, supplier_id: str, remember: bool) -> dict:
+    from ..db.models import GmailMessageRow
+    from .supplier_identity import resolve
+    from .supplier_workflow import generate_proposal_clarification_drafts
+    from .comparison_decisions import assign_pilot_request
+
+    if not settings.company_scope or not supplier_id:
+        raise ValidationFailureError("Choose a supplier in this workspace.")
+    with get_session(settings) as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        row = session.get(DestinationProposalRow, proposal_id)
+        if not row:
+            raise NotFoundError("Quotation not found")
+        latest = session.scalar(select(DestinationProposalRow.id).where(
+            DestinationProposalRow.intake_id == row.intake_id, DestinationProposalRow.database_id == row.database_id
+        ).order_by(*DestinationProposalRow.newest_first()).limit(1))
+        result = json.loads(row.result_json)
+        if latest != row.id or row.status != "needs_information" or result.get("supplier_match", {}).get("status") != "conflict":
+            raise ValidationFailureError("Open the latest unresolved quotation.")
+        intake = session.get(IntakeItemRow, row.intake_id)
+        resolve(settings, session, intake, row.id, result, supplier_id, remember)
+        if not (result["missing"] or result["uncertain"] or result["issues"]):
+            row.status = "ready_for_approval"
+            assign_pilot_request(session, intake, result, "Supplier confirmed")
+        if intake.gmail_message_id and (message := session.get(GmailMessageRow, intake.gmail_message_id)):
+            message.processing_status = row.status
+        row.updated_at = utcnow_iso()
+        row.result_json = json.dumps(result)
+        session.commit()
+    data = get_proposal(settings, proposal_id)
+    data["drafts"] = generate_proposal_clarification_drafts(settings, proposal_id, data)
+    return data

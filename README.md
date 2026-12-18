@@ -129,7 +129,7 @@ freight health
 freight review
 ```
 
-The project overview opens at `http://127.0.0.1:8765/`. Choose **Try it** to open the welcome page at `/welcome`, then **Log in** to enter the workspace at `/app`. To choose another port or prevent browser
+Open `http://127.0.0.1:8765/` to go directly to the welcome page at `/welcome`. Choose **Sign in** to access the workspace at `/app`. To choose another port or prevent browser
 launching, run:
 
 ```bash
@@ -156,6 +156,11 @@ Set `APP_TIMEZONE` to an IANA time zone such as `Asia/Shanghai` to control the a
 
 Supplier reply extraction updates the original quotation proposal, recalculates confidence and preserves the reply excerpt. Any unanswered questions remain open and can produce a refreshed draft.
 
+A short affirmative reply can confirm a single evidenced value in an unchanged, sent confirmation question. The sender, mailbox, thread, proposal and timing must agree. The original evidence is retained alongside the question and answer. Common affirmations such as “Salam, bəli” work without a model request. Other languages use the configured model for intent and explicit values. Missing facts, multiple questions and ambiguous answers still require clarification or review. Confirmation does not approve, import or send anything.
+
+The workspace language selector saves English, Azerbaijani or Russian for subsequent RFQs and background clarification generation. Changing language also updates unchanged local clarification templates. Saved edits, Gmail drafts, sent messages, approved drafts, existing RFQs and original evidence are preserved. A URL language override alone changes the display only.
+
+
 ### 6. Compare quotation records
 
 The **Comparison** page shows quotation rows from the canonical master and groups only compatible offers. Price comparisons require a matching route, transport mode, cargo, fuel, equipment, currency, and pricing basis, plus an unexpired validity date. The page displays delivery time, surcharges, extra charges, included and excluded services, payment terms, validity, Incoterms, insurance, evidence, and source status. The shipment comparison remains available for reviewed SQLite quotations and reports fastest documented transit and other evidence-backed highlights.
@@ -164,7 +169,7 @@ The regular application starts with an empty supplier master. `scripts/workflow_
 
 ### 7. Manage draft messages
 
-Open **Notifications** or **Drafts** to review clarification emails. Supplier-confirmation drafts contain uncertain candidate values and reasons; missing-information drafts request required values that were not in the quotation. Save edits, approve the exact content, type `SEND`, then click the send action. Drafts can be discarded. No email is sent automatically.
+Open **Notifications** or **Drafts** to review clarification emails. Supplier-confirmation drafts contain uncertain candidate values and reasons; missing-information drafts request required values that were not in the quotation. Save edits, approve the exact content, enter your current Freight account password, then click the send action. Drafts can be discarded. No email is sent automatically.
 
 ### 8. Supplier directory
 
@@ -418,13 +423,13 @@ recommendation is advisory — a human makes the final carrier decision.
 
 ## Updated quotation workspace
 
-Run `freight review --no-open`, then sign in locally with `admin` / `1234`.
+Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the local `.env`, then run `freight review --no-open` and sign in with those values.
 The horizontal navigation leads to Dashboard, Quotations, Comparison, Archived and Settings.
 The existing colored visual style and rounded controls are preserved.
 
 Receive documents from Quotations → Receive documents & link replies. Review extracted values and original evidence in the quotation workspace. Supplier matching runs against the one canonical Supplier Master Database; existing profile values stay separate from quotation evidence. Resolve missing information, supplier responses and conflicts, then approve and append each quotation as a new row in that same master.
 
-Clarification draft review verifies recipient and exact text. Only approval plus typed `SEND` and the Send click can deliver email. Editing requires fresh approval. Uncertain delivery is locked for an explicit Gmail Sent check before retrying.
+Clarification draft review verifies recipient and exact text. Only approval plus account password verification and the Send click can deliver email. Editing requires fresh approval. Uncertain delivery is locked for an explicit Gmail Sent check before retrying.
 
 Archive decisions preserve original sources, correspondence and history. Comparison shows exclusions and highlights deterministic price/speed results. Unknown currency, pricing unit, FX, expiry or risk information is never silently guessed.
 
@@ -432,4 +437,85 @@ New shared CLI operations: `freight quote approve`, `import`, `archive --reason`
 
 For a fully synthetic isolated demo, run `python3 scripts/workflow_demo.py` from this directory and open http://127.0.0.1:8767. It writes only under `video/demo-data/workflow-v9`, disables Gmail polling and never reads the production database. Model extraction still requires the configured model provider in a normal profile.
 
-Demo login is suitable for the local prototype only. Before deployment replace it with real account management, password hashing or a managed identity provider, secure transport/session controls and rate limiting. Setting `DEMO_LOGIN_ENABLED=false` does not make a public deployment secure.
+Legacy web access requires a session. Configure `ADMIN_USERNAME` and `ADMIN_PASSWORD` for the legacy workspace. `DEMO_LOGIN_ENABLED=true` enables the built-in shortcut only on a private legacy instance without configured admin credentials. The shortcut is disabled in company and public demo modes. Company accounts use the persistent registry and do not depend on either the legacy login or Gmail.
+
+## Company pilot and guided demo
+
+Install the application with Python 3.11 or later. From this directory, run:
+
+```bash
+python3 -m pip install -e '.[dev]'
+GMAIL_BACKGROUND_ENABLED=false ENABLE_GMAIL_SEND=false COMPANY_PILOT_ENABLED=true freight review --no-open
+```
+
+- Open [Company setup](http://127.0.0.1:8765/company). Create a workspace, preview and apply the supplier and requirements templates, and finish setup to open the dashboard. Company setup persists in `COMPANY_PILOT_DIR`. Use a folder outside the existing company's data if staging a fresh pilot.
+- Open [Explore Demo](http://127.0.0.1:8765/demo) for the credential-free walkthrough. Approve the sample draft, simulate sending it, apply the USD 650 reply, select an offer and download the reports. The customer preview illustrates markup and gross margin using the same selected cost. Press **Reset Demo** to replay.
+- In a company workspace, create a freight request and use its reference in documents on a line such as `RFQ: RFQ-2026-001`. Matching source route and cargo must agree with the request. Review unmatched imported offers in **Freight requests**. Use **Assigned offers** to move an imported offer between compatible requests before either request has a decision for that date. Approve and import quotes as separate actions.
+
+The pilot creates its SQLite registry and each company database on first use. It starts company workspaces empty. Back up the registry, company databases and supplier/source files together before moving or restoring a pilot. Existing review and import actions are preserved in the legacy workspace.
+
+Each workspace has one owner. Registration creates an independent workspace. Setup ends after the AI and import preferences. Existing owner credentials and records remain valid. Former employee accounts cannot access the workspace, and their previous sessions are invalidated. Historical account links remain for audit purposes.
+
+Company Gmail is disabled by default. The instance's model settings apply to company document processing. Set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` to use the hosted OpenAI-compatible provider. Without an API key, configure `OLLAMA_BASE_URL` and `OLLAMA_MODEL`. The guided demo uses neither model. Read [Architecture](ARCHITECTURE.md), [Design](DESIGN.md), [the implementation plan](IMPLEMENTATION_PLAN.md) and [the delivery checklist](TASKS.md) for the audited boundaries and outstanding work.
+
+
+### Connect company Gmail
+
+1. Enable the Gmail API for a Google Cloud OAuth **Web application** client. Register the exact callback URL as an authorized redirect URI. For the local port 8765, use `http://127.0.0.1:8765/api/gmail/oauth/callback`. Open the app at that same origin. If the Google app uses external testing, add the dedicated mailbox as a test user. [Google server-side OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+2. Set `COMPANY_PILOT_ENABLED=true`, `COMPANY_GMAIL_ENABLED=true`, `COMPANY_GMAIL_REDIRECT_URI` and `GOOGLE_OAUTH_CREDENTIALS_PATH` in the server environment. Generate a key with `python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and store it privately as `COMPANY_GMAIL_TOKEN_KEY`. Preserve that key across restarts. Use `COMPANY_GMAIL_BACKGROUND_ENABLED=true` to poll company inboxes automatically. Leave the legacy `GMAIL_BACKGROUND_ENABLED=false` if you only want the company mailboxes to poll.
+3. Start `freight review --port 8765 --no-open`. Sign in as the company owner and open **Settings → Open connections → Connect Gmail**. Optionally choose the first date to receive in the company's time zone. Reauthorizing the same mailbox preserves its original cutoff and deduplication history.
+4. Use **Mailbox → Sync inbox** to run a manual check. For expired authorization, use **Sign in to Google again**. **Disconnect** removes the local encrypted credential and retains existing quotations. To revoke the grant on Google's side, remove the app from the mailbox owner's Google Account connections.
+
+No schema migration is needed for this stage. The existing administrator workspace remains separate. Company Gmail defaults to `gmail.readonly`. Set `COMPANY_GMAIL_SEND_ENABLED=true` and restart to request `gmail.send` as well. The owner must choose **Sign in to Google again** for an existing read-only mailbox. The workspace owner can open a supplier draft, save changes, approve the exact message, enter their current Freight password and click **Send now**. Use **Check status** to look for the specific submission in Gmail Sent. A missing receipt keeps resending locked. A Gmail receipt confirms submission only. A definitive failure requires fresh approval. RFQs and customer offers remain simulated. External production use can require verification and a security assessment depending on how restricted data is handled. [Gmail scope classification](https://developers.google.com/workspace/gmail/api/auth/scopes)
+
+
+### Company pilot acceptance checks
+
+See the [implementation audit](docs/IMPLEMENTATION_AUDIT.md) for evidence, remaining limitations, scoring rules and a five-minute demonstration. Start locally with `freight review --port 8765 --no-open` from this directory. Open [the isolated demo](http://127.0.0.1:8765/demo) or [company accounts](http://127.0.0.1:8765/company). In the company pilot the approval queue, supplier history and Offers & RFQs are in the sidebar. Commercial delivery is a local simulation. The selected model provider receives text from live document processing. Only use authorized test records.
+
+Keep real supplier files, CSV backups, Google credentials, local environment settings and the entire data directory out of public submissions. A directory named `mock_data` can contain actual quotation records.
+
+### Password recovery
+
+Choose **Forgot password?** on /company or visit /company?view=forgot.
+For a dedicated sender, set `PASSWORD_RESET_FROM_EMAIL` and configure **one** provider.
+Store secrets only in the hosting environment and deploy the saved settings together.
+
+- **Google Apps Script** uses `PASSWORD_RESET_SCRIPT_URL` (the deployed HTTPS
+  `/exec` URL) and `PASSWORD_RESET_SCRIPT_SECRET` (32 random bytes as 64 lowercase
+  hex digits). Use the standalone project in `cloud/reset-mailer` with the service
+  Gmail as owner. Set its Script Properties `SIGNING_KEY` to the same secret and
+  `SENDER` to the same email address. Run `authorizeSender` as that user. Deploy
+  a versioned web app executing as the deployer with anonymous HTTPS access.
+  Keep project edit access private. The endpoint authenticates requests with HMAC,
+  rejects stale requests and duplicate send nonces, and only sends a fixed reset template. It
+  requires no Google refresh token from a recipient. To check readiness without
+  sending, run `_script_request(settings)` from the password_reset service with
+  server settings. Readiness checks MailApp quota and the shared
+  limit of 20 send reservations per 180 seconds. Probes never reserve a slot.
+  A failed delivery still counts against the owner's request allowance. Check the actual
+  inbox separately. Re-authorize if permissions are revoked. After code changes,
+  update the deployment to a new version. Never commit the URL or signing key.
+- **Gmail API** uses `PASSWORD_RESET_GMAIL_REFRESH_TOKEN` from a dedicated mailbox.
+  Use the web OAuth client configured in `GOOGLE_OAUTH_CREDENTIALS_PATH` (supplied
+  by the pilot secret on Render). Authorize offline access for `openid`, `email`
+  and `https://www.googleapis.com/auth/gmail.send` using a separately registered
+  admin provisioning redirect and a trusted server-side OAuth flow. Exchange the
+  one-time authorization code for a refresh token and store it as a hosting secret.
+  The application's Gmail callback is reserved for pending workspace connections.
+  The server verifies the Google address before each send. No mailbox read access
+  or connection by the recipient is needed. External Google projects in Testing
+  require reauthorization after seven days for this grant. Replace revoked or
+  expired tokens and redeploy. Never commit a token or a Gmail password.
+- **Brevo** uses `BREVO_API_KEY` and an address verified in Brevo.
+
+With no sender settings, the original connected owner's Gmail path remains available.
+Owners with an expired or disconnected grant need a dedicated sender for recovery.
+Partial or conflicting settings disable recovery. A delivery failure never triggers
+a second provider. Supplier email permissions and approvals remain separate.
+
+The generic response protects account privacy. An eight-digit code becomes valid only
+after the provider acknowledges the send. Apps Script signs the receipt after MailApp returns. Check the recipient inbox for delivery. Check application logs for `Password reset delivery failed`.
+Allow 60 seconds between requests. Limits are five requests per hour and five guesses
+per code. The latest code expires in ten minutes. A successful reset invalidates every
+session for that account. It does not change the user's Gmail password.

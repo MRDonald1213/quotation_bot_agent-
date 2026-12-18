@@ -5,6 +5,7 @@
  */
 "use strict";
 
+let mailRevision, checkingMail=false;
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
 const pageTitle = document.getElementById("page-title");
@@ -31,6 +32,10 @@ async function refreshSession() {
   } catch {
     state.session = {authenticated: false, role: null, gmail_send_enabled: false};
   }
+  if(window.freightSession?.membership_id && window.freightSession.membership_id!==state.session.membership_id){
+    location.replace("/app");throw new DOMException("Workspace changed","AbortError");
+  }
+  if(!window.freightSession) window.FreightLocale.start(state.session.language);
   window.freightSession = state.session;
   if (!state.session.authenticated && state.session.demo) {
     location.href = "/login" + location.hash;
@@ -44,7 +49,7 @@ function applyReviewerUi() {
   const readOnly = reviewer || state.session?.public_demo_mode;
   document.body.dataset.role = reviewer ? "reviewer" : "admin";
   let banner = document.getElementById("reviewer-access-banner");
-  if (reviewer && !banner) {
+  if (reviewer && !banner && !state.session?.company_pilot) {
     banner = document.createElement("div");
     banner.id = "reviewer-access-banner";
     banner.className = "alert alert-info reviewer-access-banner";
@@ -56,9 +61,10 @@ function applyReviewerUi() {
   }
   if (!readOnly) return;
 
-  const safeControls = "[data-reviewer-allowed], [role='tab'], [data-quote-filter], [data-question], #close-assistant";
+  const companyControls = state.session?.company_pilot ? "#mailbox-import-form button, " : "";
+  const safeControls = companyControls + (state.session?.can_accept_offer ? "[data-accept-offer], " : "") + "[data-reviewer-allowed], [role='tab'], [data-quote-filter], [data-question], #close-assistant";
   document.querySelectorAll("#view form:not([data-reviewer-allowed]), #assistant-drawer form:not([data-reviewer-allowed])")
-    .forEach(form => { form.hidden = true; });
+    .forEach(form => { if (!(state.session?.company_pilot && form.id === "mailbox-import-form")) form.hidden = true; });
   document.querySelectorAll("#view button, #view input[type='submit'], #view input[type='button'], #assistant-drawer button")
     .forEach(control => {
       if (!control.matches(safeControls)) {
@@ -77,6 +83,10 @@ const reviewerUiObserver = new MutationObserver(() => applyReviewerUi());
 reviewerUiObserver.observe(document.body, {childList: true, subtree: true});
 
 const PAGES = {
+  desk: {title:"Approvals", guide:"Resolve exceptions, check sources and import approved quotations."},
+  performance: {title:"Supplier history", guide:"Quotation quality and pricing across comparable requests."},
+  commercial: {title:"Supplier RFQs", guide:"Prepare individual drafts for human review."},
+  requests: {title:"Freight requests", guide:"Group supplier offers using a shared request reference."},
   quotations: {title:"Quotations", guide:"Review quotations, missing information and next actions."},
   proposals: {title:"Extraction summary", guide:"Review extracted quotation fields, evidence, missing information and supplier drafts."},
   archived: {title:"Archived quotations", guide:"Preserved sources, correspondence and decisions."},
@@ -116,7 +126,7 @@ const PAGES = {
   },
   supplier: {
     title: "Supplier Workspace",
-    guide: "Manage supplier master data, received quotations, approvals and supplier conversations.",
+    guide: "Manage supplier directory data, received quotations, approvals and supplier conversations.",
   },
 };
 
@@ -472,7 +482,7 @@ async function refreshDraftCount() {
       !drafts.some((item) => item.clarification_turn_id === draft.id),
     ).length;
     if (routeEpoch !== window.freightRouteEpoch) return;
-    const count = drafts.filter((draft) => draft.can_review && ["draft", "approved"].includes(draft.status)).length + localPending;
+    const count = drafts.filter((draft) => draft.can_review && ["draft", "approved", "send_failed", "pending_confirmation"].includes(draft.status)).length + localPending;
     badge.textContent = count ? String(count) : "";
     badge.hidden = count === 0;
     badge.setAttribute("aria-label", `${count} pending clarification draft${count === 1 ? "" : "s"}`);
@@ -490,14 +500,25 @@ function parseHash() {
 
 function markActive(page) {
   const draftPage = ["drafts", "draft", "email-draft"].includes(page);
-  const activePage = ({proposals:"quotations",documents:"inbox",gmail:"inbox",supplier:"settings"})[page] || page;
+  const activePage = ({commercial:"requests",proposals:"quotations",documents:"inbox",gmail:"inbox",supplier:"settings"})[page] || page;
   for (const link of nav.querySelectorAll("a")) {
     const linkPage = (link.getAttribute("href") || "#/")
       .replace(/^#\/?/, "")
       .split("/")[0];
-    const selected = linkPage === (activePage || "") || (linkPage === "drafts" && draftPage);
+    const selected = link.matches('.menu a[href^="#/"]') && (linkPage === activePage || (linkPage === "drafts" && draftPage));
     link.classList.toggle("active", selected);
     if (selected) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const area = ({
+    desk:"quotations", performance:"suppliers", commercial:"quotations", requests:"quotations", quotations:"quotations", inbox:"quotations", drafts:"quotations", draft:"quotations", "email-draft":"quotations",
+    suppliers:"suppliers", comparison:"comparison", archived:"comparison", settings:"settings",
+  })[activePage] ?? "";
+  for (const link of document.querySelectorAll(".analytics-rail a")) {
+    const selected = link.getAttribute("href") === "#/" + area;
+    link.classList.toggle("btn-secondary", selected);
+    link.classList.toggle("btn-ghost", !selected);
+    if (selected) link.setAttribute("aria-current", "location");
     else link.removeAttribute("aria-current");
   }
 }
@@ -505,7 +526,9 @@ function markActive(page) {
 async function route() {
   const routeEpoch = (window.freightRouteEpoch || 0) + 1;
   window.freightRouteEpoch = routeEpoch;
+  api.stopPagePoll();
   await refreshSession();
+  if(mailRevision===undefined)void refreshOnMail();
   if (window.freightRouteEpoch !== routeEpoch) return;
   if (state.session?.demo && !state.session.authenticated) return;
   const oauthMarker = (location.hash || "").includes("gmail_error=") || (location.hash || "").includes("gmail_connected=");
@@ -534,19 +557,30 @@ async function route() {
     setDirty(false);
   }
   const { page, id } = parseHash();
-  document.documentElement.dataset.theme = page === "comparison" ? "freight-light" : "freight-dark";
-  if (page !== "inbox") { clearInterval(window.mailboxPoll); window.mailboxPoll = null; }
+  document.documentElement.dataset.theme = "freight-light";
+  document.body.dataset.view = page || "dashboard";
+  document.getElementById("account-role").textContent = state.session?.role==="reviewer" ? "Reviewer" : "Administrator";
+  document.getElementById("account-initial").textContent = (state.session?.display_name || state.session?.role || "F").slice(0,1).toUpperCase();
+  document.getElementById("account-page").href=state.session?.company?"#/settings/workspace":"#/settings";
+  document.getElementById("profile-exit").onclick=()=>document.getElementById("logout").click();
+  for (const route of ["desk","performance"])
+    document.getElementById("company-"+route+"-link").hidden = !state.session?.company;
+  document.getElementById("company-requests-link").hidden = !state.session?.company;
+  document.getElementById("company-workspace-name").textContent = state.session?.company || "Freight AI Agent";
+  document.querySelector('#nav .analytics-workspace').href=document.getElementById('account-page').href;
+  document.querySelector('#overview-trail span').textContent=state.session?.company||'Freight AI Agent';
   markActive(page);
   const meta = PAGES[page] || PAGES[""];
   pageTitle.textContent = meta.title;
   pageGuide.textContent = meta.guide;
   skeleton("Loading workspace…");
-  clearInterval(window.notificationsPoll);
   if (page !== "notifications") void refreshNotificationCount();
   refreshDraftCount();
   if (window.freightRouteEpoch !== routeEpoch) return;
   try {
     if (page === "") return await WorkspacePages.dashboard();
+    if (["desk","performance","commercial"].includes(page) && state.session?.company_pilot) return await CompanyPages[page]();
+    if (page === "requests" && state.session?.company_pilot) return await FreightRequestsPage();
     if (page === "quotations") return id ? await WorkspacePages.detail(id) : await WorkspacePages.list();
     if (page === "proposals") return id ? await WorkspacePages.proposal(id) : await WorkspacePages.list();
     if (page === "archived") return await WorkspacePages.list(true);
@@ -560,7 +594,7 @@ async function route() {
   if (page === "gmail") return id ? IntakePages.mail(id).catch(fail) : IntakePages.list().catch(fail);
   if (page === "shipments" || page === "queue") { location.hash = "#/inbox"; return; }
   if (page === "notifications") return NotificationsPage().catch(fail);
-  if (page === "settings") return SettingsPage().catch(fail);
+  if (page === "settings") return SettingsPage(id).catch(fail);
   if (page === "inbox") return IntakePages.list().catch(fail);
   if (page === "supplier" && ["actions", "quotations"].includes(id)) { location.hash = "#/quotations"; return; }
   if (page === "supplier" && id === "agent") { document.getElementById("open-assistant").click(); location.hash="#/comparison"; return; }
@@ -623,7 +657,7 @@ window.addEventListener("beforeunload", (event) => {
 
 route();
 
-document.getElementById("logout").onclick = async () => { await fetch("/api/logout", {method:"POST"}); location.href="/welcome"; };
+document.getElementById("logout").onclick = async () => { await fetch("/api/logout", {method:"POST"}); location.href=state.session?.company ? "/company" : "/welcome"; };
 
 const drawerToggle = document.getElementById("workspace-drawer");
 const menuTrigger = document.querySelector(".workspace-menu-toggle");
@@ -653,16 +687,45 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") closeNavigation();
 });
 
-const workspaceSearch = document.getElementById("workspace-search");
-workspaceSearch.addEventListener("submit", event => {
-  event.preventDefault();
-  if (document.documentElement.dataset.theme === "freight-light") {
-    window.searchFreightAnalytics?.(new FormData(workspaceSearch));
-    return;
-  }
-  const q = new FormData(workspaceSearch).get("q").trim();
-  window.WorkspacePages.resetQuoteFilters();
-  const target = "#/quotations" + (q ? "?" + new URLSearchParams({q}) : "");
-  if (location.hash === target) route();
-  else location.hash = target;
-});
+// The server polls Gmail even when no browser is connected. Only refresh the
+// current view after the reader finishes processing a new message.
+
+function isMailboxList() {
+  return /^#\/(?:inbox|gmail|documents)\/?(?:\?|$)/.test(location.hash);
+}
+
+async function refreshOnMail(){
+  if(isMailboxList() || checkingMail || document.hidden || !state.session?.authenticated || state.session.public_demo_mode ||
+     state.session.company_gmail_enabled===false) return;
+  checkingMail=true;
+  try{
+    const {queue}=await api.get('/api/gmail/status');
+    await updateMailRevision(queue);
+  }catch{ /* The next poll retries a transient connection failure. */ }
+  finally{checkingMail=false;}
+}
+async function updateMailRevision(queue){
+    const revision=JSON.stringify([queue?.last_read_message_id,queue?.last_read_at]);
+    if(mailRevision===undefined){mailRevision=revision;return;}
+    if(revision===mailRevision)return;
+    const page=location.hash.slice(2).split(/[/?]/)[0];
+    if(isMailboxList() || !['','comparison','requests','quotations','proposals','drafts','email-draft','desk','suppliers','gmail'].includes(page)){
+      mailRevision=revision;void refreshDraftCount();void refreshNotificationCount();return;
+    }
+    if(state.dirty||state.busy.size||document.querySelector('dialog[open]')||
+        document.activeElement?.matches('input,textarea,select,[contenteditable]')||
+        [...view.querySelectorAll('input:not([type=hidden]),textarea')].some(el=>
+          el.type==='file'?el.files.length:el.matches('[type=checkbox],[type=radio]')?el.checked!==el.defaultChecked:
+          !el.readOnly&&el.value!==el.defaultValue))return;
+    if([...view.querySelectorAll("select[name=shipment_id]")].some(el=>el.value))return;
+    const hash=location.hash, y=scrollY;
+    const opened=new Set([...view.querySelectorAll('details[open][data-offer-id]')].map(d=>d.dataset.offerId));
+    await route();
+    if(location.hash===hash){
+      for(const row of view.querySelectorAll('details[data-offer-id]'))if(opened.has(row.dataset.offerId))row.open=true;
+      window.scrollTo(0,y);
+    }
+    mailRevision=revision;
+}
+setInterval(refreshOnMail,4000);
+document.addEventListener('visibilitychange',refreshOnMail);

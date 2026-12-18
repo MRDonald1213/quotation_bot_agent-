@@ -1,0 +1,6 @@
+RFQ {'fields': {}, 'missing': ['origin', 'destination', 'cargo', 'mode', 'quantity'], 'unavailable': True}
+Aster ready_for_approval [] []
+Boreal ready_for_approval [] []
+Cedar ready_for_approval [] []
+Comparison [('Aster Forwarding', '2400'), ('Boreal Forwarding', '2450'), ('Cedar Forwarding', None)]
+Briefing AI summary

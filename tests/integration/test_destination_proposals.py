@@ -230,6 +230,7 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     first_id = first[0]["id"]
     with get_session(settings) as session:
         draft = session.get(SupplierEmailDraftRow, first_id)
+        assert "we read this as 1200 per shipment" in draft.body
         draft.status = "sent"
         draft.sent_at = utcnow_iso()
         reply_result = {
@@ -248,8 +249,8 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     with get_session(settings) as session:
         follow_up_row = session.get(SupplierEmailDraftRow, follow_up[0]["id"])
         assert follow_up_row.subject == "Re: Baltic quote"
-        assert "previous reply did not fully answer" in follow_up_row.body
-        assert "Please provide a more detailed response" in follow_up_row.body
+        assert "still missing" in follow_up_row.body
+        assert "Could you specify the quoted price?" in follow_up_row.body
         assert json.loads(session.get(SupplierEmailDraftRow, first_id).requested_fields_json) == ["Price"]
 
     statuses = {draft["id"]: draft["resolution_status"] for draft in list_drafts(settings)}
@@ -270,6 +271,21 @@ def test_supplier_reply_creates_detailed_follow_up_and_original_message_becomes_
     })
     statuses = {draft["id"]: draft["resolution_status"] for draft in list_drafts(settings)}
     assert statuses[first_id] == "solved"
+
+    with get_session(settings) as session:
+        # Reanalysis finds the answer without changing the previously sent message.
+        row = session.get(DestinationProposalRow, proposal_id)
+        row.result_json = json.dumps(result)
+        session.add(DestinationProposalRow(
+            id="corrected", intake_id=intake_id, database_id=master["id"],
+            status="ready_for_approval", schema_json=json.dumps(schema),
+            revision_key="new-extraction", source_hash=row.source_hash,
+            result_json=json.dumps({**resolved_result, "reply_history":[]}),
+            created_at=utcnow_iso(), updated_at=utcnow_iso()))
+        session.commit()
+    sent = next(d for d in list_drafts(settings) if d["id"] == first_id)
+    assert sent["status"] == "sent" and sent["resolution_status"] == "solved"
+    assert sent["destination_proposal_id"] == "corrected"
 
 
 def test_schema_revision_keeps_imported_history_and_creates_new_extraction(
@@ -307,3 +323,103 @@ def test_schema_revision_keeps_imported_history_and_creates_new_extraction(
     assert previous["id"] == first["id"]
     assert previous["status"] == "imported"
     assert len(master_rows(settings)) == 1
+
+
+def test_wrapped_freight_table_preserves_original_evidence(settings):
+    source = ("Supplier Name Meridian Global Cargo\nTransport Mode Air\nCargo Type Industrial components\n"
+              "Currency EUR\nPricing Basis per ULD LD3 container\n"
+              "Destination Rotterdam, Netherlands (Destination City: Rotterdam; Destination\n"
+              "Country: Netherlands)\nTransit Duration 6 days\n"
+              "Quoted Price 2450 EUR (per ULD LD3 container)\n"
+              "Additional Charges Only additional charges: Customs Clearance & Handling: EUR 150\n"
+              "per ULD LD3 container\nPayment Terms Net 45")
+    expected = {"Supplier_Name": "Meridian Global Cargo", "Transport_Mode": "Air",
+                "Cargo_Type": "Industrial components", "Currency": "EUR", "Payment_Terms": "Net 45",
+                "Pricing_Basis": "per ULD LD3 container", "Destination_Country": "Netherlands", "Destination_City": "Rotterdam",
+                "Delivery_Time": "6 days", "Quoted_Price": "2450",
+                "Additional_Charges": "Only additional charges: Customs Clearance & Handling: EUR 150 per ULD LD3 container"}
+    schema = [dict(name=name, required=True) for name in expected]
+    result = proposals.extract(settings, schema, source)
+    assert result["values"] == expected
+    assert not result["missing"] and not result["uncertain"]
+    assert all(result["evidence"][key] in source for key in expected)
+
+
+def test_conflicting_transit_times_require_confirmation(settings):
+    result = proposals.extract(settings, [{"name":"Delivery_Time","required":True}],
+                               "Transit time: 6 days\nDelivery time: 9 days")
+    assert result["uncertain"] == ["Delivery_Time"]
+
+
+def test_photo_table_preserves_route_duration_fees_and_conflicting_reference(settings):
+    source = ("Supplier Name  West Freight\nQuotation Reference  WF-1 / A\n"
+              "[Origin City: Osaka, Country: Japan]\n[Destination City: Hamburg, Country: Germany]\n"
+              "Transit Duration  5-7 Business Days (estimated)\nQuoted Price  €3,120.00 EUR (per ULD)\n"
+              "Currency  EUR (€)\nAdditional Charges  Handling €195.00 per unit\nTerminal Security Fee: €75.00\n"
+              "Payment Terms  Net 30 Days\nQuotation Reference:\nWF-1")
+    keys = ["Supplier_Name","Quotation_Reference","Origin_City","Destination_Country","Delivery_Time",
+            "Quoted_Price","Currency","Additional_Charges","Payment_Terms"]
+    result = proposals.extract(settings, [dict(name=k, required=True) for k in keys], source)
+    assert not result["missing"] and result["uncertain"] == ["Quotation_Reference"]
+    assert result["values"]["Currency"] == "EUR"
+    assert "€75.00" in result["values"]["Additional_Charges"]
+    assert all(v in source for v in result["evidence"].values())
+
+
+@pytest.mark.parametrize("reply,expected", [("Salam, bəli","ready_for_approval"), ("Нет","needs_information"),
+                                             ("Да, подтверждаю","ready_for_approval"), ("是的","ready_for_approval")])
+def test_confirmation_in_thread(settings, master_quote_file, reply, expected):
+    from freight_agent.db.models import GmailAccountRow, GmailMessageRow, IntakeItemRow, SupplierEmailDraftRow
+    from freight_agent.services.gmail_sync import process_inbound_reply
+    from freight_agent.services.supplier_workflow import generate_proposal_clarification_drafts
+
+    master_quote_file.write_text(master_quote_file.read_text()+"\nQuotation Reference: ALT-02\n")
+    intake_id = register_quote(settings, master_quote_file)
+    now = utcnow_iso()
+    with get_session(settings) as session:
+        session.add(GmailAccountRow(id="account", email="buyer@example.test", status="connected",
+                                    created_at=now, updated_at=now))
+        session.flush()
+        for key, classification, body in (("original", "NEW_QUOTATION", master_quote_file.read_text()),
+                                           ("reply", "SUPPLIER_QUOTATION_REPLY", reply)):
+            session.add(GmailMessageRow(id=key, gmail_message_id=key, gmail_thread_id="thread", account_id="account",
+                sender="sales@example.test", recipients_json="[]", subject="Baltic freight quote", sent_at=now,
+                body_text=body, classification=classification, processing_status="analyzing",
+                source_hash=key, created_at=now))
+        session.flush()
+        session.get(IntakeItemRow, intake_id).gmail_message_id = "original"
+        session.commit()
+    original, = proposals.process(settings, intake_id)["proposals"]
+    generate_proposal_clarification_drafts(settings,original["id"],original)
+    from freight_agent.services.supplier_workflow import localize_pending_drafts
+    assert localize_pending_drafts(settings, "ru") == 1
+    assert localize_pending_drafts(settings, "az") == 1
+    assert localize_pending_drafts(settings, "az") == 0
+    with get_session(settings) as session:
+        draft = session.query(SupplierEmailDraftRow).filter_by(draft_type="supplier_confirmation").one()
+        assert "Təklif nömrəsi" in draft.body and "Düzdür?" in draft.body
+        draft.status, draft.sent_at, draft.sent_message_id = "sent", now, "outbound"
+        draft.approved_recipient, draft.immutable_approved_body = draft.recipient, draft.body
+        session.commit()
+    assert process_inbound_reply(settings, "reply") == expected
+    assert process_inbound_reply(settings, "reply") == expected
+    with get_session(settings) as session:
+        assert session.get(GmailMessageRow,"reply").processing_status == expected
+    updated, = proposals.list_proposals(settings)
+    assert len(updated["reply_history"]) == 1
+    assert updated["evidence"]["Quotation_Reference"] == original["evidence"]["Quotation_Reference"]
+    if expected == "ready_for_approval":
+        assert updated["evidence_history"]["Quotation_Reference"][-1]["snippet"] == reply
+
+
+def test_confirmation_requires_whole_grounded_reply(settings, fake_llm):
+    from freight_agent.services.reply_confirmation import confirmation_score
+    context = {"question": "Reference ABC. Is that correct?"}
+    assert confirmation_score(settings, None, "Salam, bəli") == 0
+    reply = "はい、その通りです。"
+    result = {"intent":"affirm", "full_reply":reply, "confidence":0.98}
+    fake_llm.responses["SUPPLIER_CONFIRMATION"] = result
+    assert confirmation_score(settings, context, reply) == 0.98
+    assert confirmation_score(settings, context, reply + " ただし変更があります") == 0
+    fake_llm.responses["SUPPLIER_CONFIRMATION"] = {"intent":"affirm"}
+    assert confirmation_score(settings, context, reply) == 0

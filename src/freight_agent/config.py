@@ -20,7 +20,11 @@ class Settings(BaseSettings):
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
-    demo_login_enabled: bool = Field(default=True, validation_alias="DEMO_LOGIN_ENABLED")
+    demo_login_enabled: bool = Field(default=False, validation_alias="DEMO_LOGIN_ENABLED")
+    legacy_auth_required: bool = Field(default=True, exclude=True)
+    company_pilot_enabled: bool = Field(default=False, validation_alias="COMPANY_PILOT_ENABLED")
+    company_pilot_dir: Path = Field(default=Path("./data/companies"), validation_alias="COMPANY_PILOT_DIR")
+    company_scope: str | None = Field(default=None, exclude=True)
     public_demo_mode: bool = Field(default=False, validation_alias="PUBLIC_DEMO_MODE")
     gmail_background_enabled: bool = Field(default=True, validation_alias="GMAIL_BACKGROUND_ENABLED")
     app_timezone: str = Field(default="UTC", validation_alias="APP_TIMEZONE")
@@ -38,6 +42,7 @@ class Settings(BaseSettings):
     admin_password: str = Field(default="", validation_alias="ADMIN_PASSWORD")
     reviewer_username: str = Field(default="", validation_alias="REVIEWER_USERNAME")
     reviewer_password: str = Field(default="", validation_alias="REVIEWER_PASSWORD")
+    company_gmail_send_enabled: bool = Field(default=False, validation_alias="COMPANY_GMAIL_SEND_ENABLED")
     enable_gmail_send: bool = Field(default=False, validation_alias="ENABLE_GMAIL_SEND")
     ngrok_authtoken: str = Field(default="", validation_alias="NGROK_AUTHTOKEN")
     ngrok_domain: str = Field(default="", validation_alias="NGROK_DOMAIN")
@@ -99,6 +104,22 @@ class Settings(BaseSettings):
         default="data/google-oauth-token.json", validation_alias="GOOGLE_OAUTH_TOKEN_PATH",
         description="Protected local path for Gmail refresh-token metadata. Never browser-visible.",
     )
+    password_reset_script_url: SecretStr = Field(
+        default=SecretStr(""), validation_alias="PASSWORD_RESET_SCRIPT_URL", exclude=True, repr=False
+    )
+    password_reset_script_secret: SecretStr = Field(
+        default=SecretStr(""), validation_alias="PASSWORD_RESET_SCRIPT_SECRET", exclude=True, repr=False
+    )
+    password_reset_gmail_refresh_token: SecretStr = Field(
+        default=SecretStr(""), validation_alias="PASSWORD_RESET_GMAIL_REFRESH_TOKEN", exclude=True, repr=False
+    )
+    brevo_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="BREVO_API_KEY", exclude=True)
+    password_reset_from_email: str = Field(default="", validation_alias="PASSWORD_RESET_FROM_EMAIL", exclude=True)
+    company_gmail_enabled: bool = Field(default=False, validation_alias="COMPANY_GMAIL_ENABLED")
+    company_gmail_background_enabled: bool = Field(default=False, validation_alias="COMPANY_GMAIL_BACKGROUND_ENABLED")
+    company_gmail_redirect_uri: str = Field(default="", validation_alias="COMPANY_GMAIL_REDIRECT_URI")
+    company_gmail_token_key: SecretStr = Field(default=SecretStr(""), validation_alias="COMPANY_GMAIL_TOKEN_KEY")
+
     gmail_sync_interval_seconds: int = Field(
         default=30, ge=5, validation_alias="GMAIL_SYNC_INTERVAL_SECONDS",
         description="Automatic Gmail polling interval in seconds.",

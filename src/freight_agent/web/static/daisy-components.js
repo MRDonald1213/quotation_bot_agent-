@@ -15,6 +15,7 @@
   const decorate = (root) => {
     const elements = root instanceof Element ? [root, ...root.querySelectorAll("*")] : [...root.querySelectorAll("*")];
     for (const element of elements) {
+      if (element.matches("button.tab,button.link")) continue;
       if (element.matches("button, a.btn, a.supplier-btn, #nav a:not(.workspace-brand)")) {
         const classes = element.classList;
         const wasButton = classes.contains("btn");
@@ -38,7 +39,7 @@
         } else if (type === "file") add(element, "file-input", "file-input-sm");
         else if (type === "checkbox") add(element, "checkbox", "checkbox-primary");
         else if (type === "radio") add(element, "radio", "radio-primary");
-        else if (type !== "hidden") add(element, "input", "input-sm");
+        else if (type !== "hidden" && type !== "range") add(element, "input", "input-sm");
       }
       if (element.matches("select")) add(element, "select", "select-sm");
       if (element.matches("textarea")) add(element, "textarea");

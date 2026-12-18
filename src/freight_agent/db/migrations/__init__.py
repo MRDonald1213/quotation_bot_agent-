@@ -237,6 +237,12 @@ def init_schema(session: Session) -> list[str]:
                 description="schema v16: archived quotation state and coded rejection reasons",
             ))
             applied.append("v16")
+        if current < 17:
+            session.add(SchemaVersionRow(
+                version=17, applied_at=utcnow_iso(),
+                description="schema v17: private workspace assistant conversations",
+            ))
+            applied.append("v17")
     return applied
 
 

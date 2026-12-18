@@ -8,14 +8,12 @@ import logging
 import re
 from uuid import uuid4
 
-from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 
 from ..config import Settings
 from ..db.engine import get_session
 from ..db.models import AuditEventRow, DestinationProposalRow, GmailAccountRow, SupplierEmailDraftRow, utcnow_iso
-from ..domain.exceptions import ConfigurationError, NotFoundError, ValidationFailureError
+from ..domain.exceptions import NotFoundError, ValidationFailureError
 
 logger = logging.getLogger("freight_agent.gmail_drafts")
 
@@ -59,7 +57,7 @@ def _validate_content(recipient: str, cc: str, subject: str, body: str) -> None:
 
 
 def _proposal_draft_has_open_fields(draft: SupplierEmailDraftRow, status: str, result: dict) -> bool:
-    if status != "needs_information":
+    if status != "needs_information" or result.get("supplier_match", {}).get("status") == "conflict":
         return False
     field_group = "uncertain" if draft.draft_type == "supplier_confirmation" else "missing"
     outstanding = set(result.get(field_group) or [])
@@ -96,7 +94,7 @@ def _draft_resolution_status(draft_type: str, draft_status: str, result: dict,
         # Legacy messages did not retain their field list. Stay conservative: only
         # show them as solved once every current proposal gap has been resolved.
         unresolved = unresolved_fields
-    has_reply = bool(result.get("reply_history"))
+    has_reply = bool(result.get("reply_history")) and result.get("draft_decision", {}).get("should_create_draft", True)
     if draft_status == "sent":
         if not unresolved:
             return "solved"
@@ -113,29 +111,46 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
     from ..db.models import (GmailMessageRow, IntakeItemRow, QuotationRow,
                              SupplierDatabaseRow, SupplierQuotationActionRow)
     from .gmail_sync import _message_quotation_view
-    from .quotation_naming import name_for_intake
+    from .quotation_naming import names_for_intakes
 
     empty = {"name": None, "intake_id": None, "message_id": None, "supplier": None,
              "email_subject": None, "email_sent_at": None, "quotation": None,
              "missing_fields": [], "resolution_status": None, "destination_proposal_id": None}
     context = {d.id: {**empty, "name": d.subject, "can_review": not d.destination_proposal_id}
                for d in drafts}
+    if settings.company_scope:
+        from .comparison_followup import reply_index
+        for info in reply_index(session).values():
+            if info["draft_id"] in context:
+                context[info["draft_id"]].update(resolution_status="follow_up_required" if info.get("pending") else "reply_received", message_id=info["message_id"])
     proposal_ids = {d.destination_proposal_id for d in drafts if d.destination_proposal_id}
     if proposal_ids:
         proposals = {row.id: row for row in session.query(DestinationProposalRow).filter(
             DestinationProposalRow.id.in_(proposal_ids)).all()}
         proposal_intake_ids = {row.intake_id for row in proposals.values()}
+        current = {}
+        for version in session.query(DestinationProposalRow).filter(
+                DestinationProposalRow.intake_id.in_(proposal_intake_ids)
+        ).order_by(*DestinationProposalRow.newest_first()):
+            current.setdefault((version.intake_id, version.database_id), version)
         proposal_intakes = {row.id: row for row in session.query(IntakeItemRow).filter(
             IntakeItemRow.id.in_(proposal_intake_ids)).all()} if proposal_intake_ids else {}
         proposal_message_ids = {row.gmail_message_id for row in proposal_intakes.values() if row.gmail_message_id}
         proposal_messages = {row.id: row for row in session.query(GmailMessageRow).filter(
             GmailMessageRow.id.in_(proposal_message_ids)).all()} if proposal_message_ids else {}
-        from .quotation_naming import name_for_intake
+        proposal_labels = names_for_intakes(session, proposal_intakes)
         for draft in drafts:
             proposal = proposals.get(draft.destination_proposal_id or "")
             intake = proposal_intakes.get(proposal.intake_id) if proposal else None
             if proposal is None or intake is None:
                 continue
+            # Keep the receipt on its original version. Resolve questions against
+            # the latest successful extraction of this same intake and destination.
+            latest = current[(proposal.intake_id, proposal.database_id)]
+            if draft.status == "sent" and latest.status in {
+                "needs_information", "ready_for_approval", "approved", "imported"
+            }:
+                proposal = latest
             message = proposal_messages.get(intake.gmail_message_id or "")
             try:
                 result = json.loads(proposal.result_json or "{}")
@@ -148,9 +163,15 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
             except (TypeError, ValueError):
                 requested_fields = []
             values = result.get("values", {}) or {}
+            if draft.status == "sent" and proposal.id != draft.destination_proposal_id and (
+                    not requested_fields or not all(values.get(key) or
+                    result.get("field_status", {}).get(key) == "not_applicable" for key in requested_fields)):
+                proposal = proposals[draft.destination_proposal_id]
+                result = json.loads(proposal.result_json or "{}")
+                values = result.get("values", {}) or {}
             supplier = str(values.get("Supplier_Name") or (message.sender if message else "") or "Supplier")
             reference = str(values.get("Quotation_Reference") or values.get("Quotation_ID") or "")
-            label = name_for_intake(session, intake.id) or intake.original_filename
+            label = proposal_labels.get(intake.id) or intake.original_filename
             context[draft.id] = {
                 **empty,
                 "destination_proposal_id": proposal.id,
@@ -180,6 +201,7 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
     intake_ids = {a.intake_id for a in actions.values() if a.intake_id}
     intakes = {row.id: row for row in session.query(IntakeItemRow).filter(
         IntakeItemRow.id.in_(intake_ids)).all()} if intake_ids else {}
+    labels = names_for_intakes(session, intakes)
     message_ids = {i.gmail_message_id for i in intakes.values() if i.gmail_message_id}
     messages = {row.id: row for row in session.query(GmailMessageRow).filter(
         GmailMessageRow.id.in_(message_ids)).all()} if message_ids else {}
@@ -222,7 +244,7 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
                     or (database.name if database else None))
         context[draft.id] = {
             **context[draft.id],
-            "name": name_for_intake(session, action.intake_id) if action.intake_id else draft.subject,
+            "name": labels.get(action.intake_id, "Quotation") if action.intake_id else draft.subject,
             "intake_id": action.intake_id,
             "message_id": message.id if message else None,
             "supplier": supplier,
@@ -237,6 +259,13 @@ def _draft_context(session, settings: Settings, drafts: list[SupplierEmailDraftR
     return context
 
 
+def content_revision(row: SupplierEmailDraftRow) -> str:
+    from hashlib import sha256
+    return sha256(json.dumps([row.id, row.recipient, row.cc, row.subject, row.body,
+                              row.gmail_account_id, row.gmail_thread_id, row.destination_proposal_id,
+                              row.updated_at]).encode()).hexdigest()
+
+
 def list_drafts(settings: Settings) -> list[dict]:
     with get_session(settings) as session:
         rows = session.query(SupplierEmailDraftRow).order_by(SupplierEmailDraftRow.updated_at.desc()).all()
@@ -249,19 +278,22 @@ def list_drafts(settings: Settings) -> list[dict]:
              "body": row.body, "status": row.status, "gmail_draft_id": row.gmail_draft_id,
              "gmail_thread_id": row.gmail_thread_id, "supplier_action_id": row.supplier_action_id,
              "sent_message_id": row.sent_message_id, "sent_at": row.sent_at,
-             "updated_at": row.updated_at} for row in rows]
+             "updated_at": row.updated_at, "revision": content_revision(row)} for row in rows]
 
 
 def save_draft(settings: Settings, draft_id: str, recipient: str, cc: str, subject: str, body: str) -> dict:
     _validate_content(recipient, cc, subject, body)
     now = utcnow_iso()
     with get_session(settings) as session:
+        from sqlalchemy import text
+        session.execute(text("BEGIN IMMEDIATE"))
         draft = session.get(SupplierEmailDraftRow, draft_id)
         if draft is None:
             raise NotFoundError("Email draft not found")
-        if draft.status in {"sent", "sending"}:
+        if draft.status in {"sent", "sending", "pending_confirmation"}:
             raise ValidationFailureError("Sent or pending-delivery drafts cannot be edited")
         assert_current(session, draft)
+        draft.idempotency_key = None
         draft.status = "draft"
         draft.approved_recipient = None
         draft.immutable_approved_body = None
@@ -292,7 +324,15 @@ def get_draft(settings: Settings, draft_id: str) -> dict:
         if draft is None:
             raise NotFoundError("Email draft not found")
         context = _draft_context(session, settings, [draft]).get(draft.id, {})
-        return {"id": draft.id, "name": context.get("name") or draft.subject,
+        failure_stage = None
+        if draft.status == "send_failed":
+            event = session.query(AuditEventRow).filter_by(entity_type="supplier_email_draft",
+                entity_id=draft.id, action="send_failed").order_by(AuditEventRow.created_at.desc()).first()
+            if event:
+                reason = json.loads(event.details_json or "{}").get("reason")
+                if reason in {"parent_lookup", "connection", "rejected"}:
+                    failure_stage = reason
+        return {"failure_stage": failure_stage, "id": draft.id, "name": context.get("name") or draft.subject,
                 "quotation_id": draft.quotation_id, "clarification_turn_id": draft.clarification_turn_id,
                 "destination_proposal_id": context.get("destination_proposal_id"), "draft_type": draft.draft_type,
                 "can_review": context.get("can_review", False),
@@ -303,7 +343,7 @@ def get_draft(settings: Settings, draft_id: str) -> dict:
                 "approved_recipient": draft.approved_recipient,
                 "sent_message_id": draft.sent_message_id, "sent_at": draft.sent_at,
                 "immutable_approved_body": draft.immutable_approved_body,
-                "approved_subject": draft.approved_subject, "updated_at": draft.updated_at,
+                "approved_subject": draft.approved_subject, "updated_at": draft.updated_at, "revision": content_revision(draft),
                 "resolution_status": context.get("resolution_status")}
 
 
@@ -369,14 +409,18 @@ def draft_for_action(settings: Settings, supplier_action_id: str) -> dict | None
     return get_draft(settings, draft_id)
 
 
-def approve_draft(settings: Settings, draft_id: str) -> dict:
+def approve_draft(settings: Settings, draft_id: str, *, actor: str = "admin", revision: str | None = None) -> dict:
     now = utcnow_iso()
     with get_session(settings) as session:
+        from sqlalchemy import text
+        session.execute(text("BEGIN IMMEDIATE"))
         draft = session.get(SupplierEmailDraftRow, draft_id)
         if draft is None:
             raise NotFoundError("Email draft not found")
-        if draft.status in {"sent", "sending"}:
+        if draft.status in {"sent", "sending", "pending_confirmation"}:
             raise ValidationFailureError("Sent or pending-delivery drafts cannot be approved again")
+        if revision is not None and revision != content_revision(draft):
+            raise ValidationFailureError("Message changed. Review the latest version.")
         if draft.status == "cancelled":
             raise ValidationFailureError("Restore and save a cancelled draft before approval")
         _validate_content(draft.recipient, draft.cc, draft.subject, draft.body)
@@ -404,6 +448,7 @@ def approve_draft(settings: Settings, draft_id: str) -> dict:
         if draft.bound_recipient and _address(draft.recipient) != _address(draft.bound_recipient):
             raise ValidationFailureError(
                 f"This reply can only go to {draft.bound_recipient}, the sender of the quotation email.")
+        draft.idempotency_key = None
         draft.status = "approved"
         draft.approved_recipient = draft.recipient.strip()
         draft.immutable_approved_body = draft.body
@@ -411,7 +456,7 @@ def approve_draft(settings: Settings, draft_id: str) -> dict:
         draft.updated_at = now
         session.add(AuditEventRow(id=str(uuid4()), entity_type="supplier_email_draft", entity_id=draft.id,
                                   action="human_approved", details_json=json.dumps(
-                                      {"approved": True, "recipient": draft.approved_recipient}), created_at=now))
+                                      {"actor": actor, "approved": True, "recipient": draft.approved_recipient}), created_at=now))
         session.commit()
     return get_draft(settings, draft_id)
 
@@ -419,10 +464,12 @@ def approve_draft(settings: Settings, draft_id: str) -> dict:
 def discard_draft(settings: Settings, draft_id: str) -> dict:
     """Cancel an unsent draft while retaining its audit history."""
     with get_session(settings) as session:
+        from sqlalchemy import text
+        session.execute(text("BEGIN IMMEDIATE"))
         draft = session.get(SupplierEmailDraftRow, draft_id)
         if draft is None:
             raise NotFoundError("Email draft not found")
-        if draft.status in {"sent", "sending"}:
+        if draft.status in {"sent", "sending", "pending_confirmation"}:
             raise ValidationFailureError("Sent or pending-delivery drafts cannot be discarded")
         if draft.status != "cancelled":
             now = utcnow_iso()

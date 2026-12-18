@@ -36,7 +36,9 @@ REPLY_EXTENSIONS = {".txt", ".eml", ".pdf"}
 
 
 def _new_reply_text(text: str) -> str:
-    boundary = re.search(r"(?im)^\s*(?:[-_]{2,}\s*Original Message\s*[-_]{2,}|On .{1,500}wrote:|From:.*\nSent:)", text)
+    text = re.split(r"(?im)^[ \t]*(?:--[ \t]*\r?$|sent from my (?:iphone|ipad|android)\b|"
+                    r"(?:kind regards|best regards|sincerely)[,!.]?[ \t]*\r?$)", text, maxsplit=1)[0]
+    boundary = re.search(r"(?im)^\s*(?:[-_]{2,}\s*Original Message\s*[-_]{2,}|On .{1,500}wrote:|.{1,450}<[^>\n]+@[^>\n]+>\s*(?:yazdı|писал[аи]?|написал[аи]?|a écrit|escribió|写道)\s*[:：]|From:.*\nSent:)", text)
     if boundary:
         text = text[:boundary.start()]
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))

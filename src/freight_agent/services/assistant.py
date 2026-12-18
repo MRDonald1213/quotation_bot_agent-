@@ -5,7 +5,7 @@ import logging
 import re
 from typing import Any
 
-from ..agents.chat_agent import phrase
+from ..agents.chat_agent import classify_question, phrase
 from ..config import Settings
 from ..domain.exceptions import ModelUnavailableError
 from .comparison import compare_supplier_master_quotes
@@ -86,6 +86,11 @@ def _compare_matching(settings: Settings, result: dict[str, Any]) -> tuple[str, 
         cheapest = by_id.get(group["lowest_price_quote_id"])
         confirmed = by_id.get(group["lowest_confirmed_total_quote_id"])
         parts = []
+        preferred = by_id.get(group.get("recommended_quote_id"))
+        if preferred:
+            parts.append(f"Recommended for confirmed cost: {preferred['Supplier_Name']} ({preferred['Quotation_Reference']})")
+        elif settings.company_scope:
+            parts.append("No unique eligible recommendation")
         if cheapest:
             parts.append(f"Lowest quoted rate: {cheapest['Supplier_Name']}, {group['currency']} {cheapest['Quoted_Price']}")
         if confirmed:
@@ -110,23 +115,64 @@ def answer_supplier_directory(settings: Settings, question: str) -> dict[str, An
     normalized = question.strip().casefold()
     details = []
     details_title = None
-    if re.fullmatch(r"(?:hi|hello|hey|good (?:morning|afternoon|evening))[.!\s]*", normalized):
-        result["explanation"] = "Hello! I can help find suppliers, show recorded payment terms, identify missing quotation information, and compare eligible offers."
-    elif re.search(r"\b(?:missing|unverified|incomplete)\b", normalized):
+    if re.fullmatch(r"(?:hi|hello|hey|привет|здравствуйте|salam|good (?:morning|afternoon|evening))[.!\s]*", normalized):
+        intent = "help"
+    elif re.search(r"missing|unverified|incomplete|не хватает|отсутствует|недостающие|çatışmayan", normalized):
+        intent = "missing"
+    elif re.search(r"payment|оплат|ödəniş", normalized):
+        intent = "payment"
+    elif re.search(r"\b(compare|comparison|recommend|best|cheapest|choose|lowest|сравни|сравнить|выбрать|выгоднее|дешевле|müqayisə|sərfəli)\b", normalized):
+        intent = "compare"
+    elif re.search(r"\b(price|rate|cost|цена|стоимость|qiymət)\b", normalized):
+        intent = "price"
+    elif re.search(r"transit|how long|срок доставки", normalized):
+        intent = "transit"
+    elif re.search(r"valid until|expiry|expire|действует", normalized):
+        intent = "validity"
+    else:
+        intent = classify_question(settings, question)
+    if intent == "help":
+        result["explanation"] = "Hello! I can check rates, transit times, validity, payment terms and missing fees. Try asking which offer has the lowest confirmed total."
+    elif intent == "missing":
         result["explanation"], details = _missing_details(settings, result)
         details_title = "Information to confirm"
-    elif re.search(r"\b(?:payment terms|payment conditions|payments)\b", normalized):
+    elif intent == "payment":
         result["explanation"], details = _payment_terms(settings, result)
         details_title = "Recorded payment terms"
-    elif re.search(r"\b(?:compare|comparison)\b", normalized) and not result["supplier_comparison"]:
+    elif intent == "compare":
         result["explanation"], details = _compare_matching(settings, result)
         details_title = "Comparable quotations"
+    elif intent in {"price", "transit", "validity"}:
+        details_title = {"price":"Quoted rates", "transit":"Transit times", "validity":"Valid until"}[intent]
+        matches = {s["Supplier_ID"] for s in result["exact_matches"]}
+        for q in compare_supplier_master_quotes(settings)["quotes"]:
+            if (matches or _has_search_criteria(result)) and q["Supplier_ID"] not in matches:
+                continue
+            if result.get("origin") and result.get("destination") and not _exact_lane(q, result["origin"], result["destination"]):
+                continue
+            if intent == "price":
+                total = q.get("confirmed_total")
+                cost = f"{q['Currency']} {total}" if total is not None else "unconfirmed"
+                value = f"Quoted {q['Currency']} {q['Quoted_Price']} {q['Pricing_Basis']}. Total {cost}"
+            else:
+                value = q.get("Delivery_Time" if intent == "transit" else "Quotation_Valid_Until") or "Not stated"
+            details.append(dict(supplier=q["Supplier_Name"], reference=q["Quotation_Reference"], value=value))
+        result["explanation"] = "No matching imported offer. Check the supplier name or specify the route."
     elif (not _has_search_criteria(result) and not (result["exact_matches"] or result["partial_matches"])
           and result["explanation"].startswith("I found ")):
         result["explanation"] = "Tell me the supplier name, freight route or service you want to check. You can also ask for payment terms, missing information or a quotation comparison."
+    if details:
+        # Keep verified monetary pairs and references intact even if a model swaps two names.
+        lead = " ".join(f"{row['supplier']} ({row['reference']}) — {row['value']}." for row in details[:3])
+        result["explanation"] = lead.rstrip(".") + "."
+        if len(details) > 3:
+            result["explanation"] += " More results are listed below."
     plain_answer = result["explanation"]
     answer = plain_answer
     wording = "plain"
+    if details:
+        return {**result, "answer": plain_answer, "plain_answer": plain_answer, "wording": "records",
+                "details": details, "details_title": details_title}
     try:
         answer = phrase(settings, question=question, findings=plain_answer)
         wording = "model"

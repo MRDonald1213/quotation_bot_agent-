@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="freight-light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Explore Demo | Freight AI Agent</title>
+  <link rel="stylesheet" href="/static/tailwind.generated.css">
+  <script src="/static/pages/locale.js" defer></script>
+  <script src="/static/pages/guided-demo.js" defer></script>
+</head>
+<body class="min-h-screen bg-base-200 text-base-content">
+  <header class="navbar border-b border-base-300 bg-base-100"><a class="btn btn-ghost" href="/login">Freight AI Agent</a><select id="workspace-language" class="select select-sm w-auto" aria-label="Language"><option value="en">EN</option><option value="az">AZ</option><option value="ru">RU</option></select></header>
+  <main class="mx-auto max-w-4xl px-4 pt-6 pb-12">
+    <span class="badge badge-secondary">Simulated workspace</span>
+    <h1 class="my-3 text-2xl font-semibold">Choose a freight offer</h1>
+    <p>This five-minute walkthrough uses fictional quotes. All messages and purchasing actions are simulated.</p>
+    <p class="alert alert-error my-3" id="demo-error" role="alert" hidden></p>
+    <div id="demo-view"><p>Loading the example request…</p></div>
+    <details id="archive-toggle" class="collapse collapse-arrow bg-base-100">
+      <summary class="collapse-title">Request archive</summary>
+      <div class="collapse-content" id="demo-archive" aria-live="polite"></div>
+    </details>
+  </main>
+</body>
+</html>

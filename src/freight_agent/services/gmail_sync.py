@@ -5,13 +5,18 @@ import hashlib
 import json
 import logging
 import os
+from itertools import islice
 import threading
 import time
 import re
 from email.utils import parseaddr, parsedate_to_datetime
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from secrets import token_urlsafe
+from dataclasses import dataclass, field
+from functools import lru_cache, wraps
+from tempfile import NamedTemporaryFile
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from uuid import uuid4
 
 from sqlalchemy import and_, func, or_
@@ -27,7 +32,7 @@ from ..domain.exceptions import ConfigurationError, ValidationFailureError
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"]
 logger = logging.getLogger("freight_agent.gmail_sync")
-_SYNC_LOCK = threading.Lock()
+_SYNC_LOCK = threading.RLock()
 _SYNC_STATUS = {
     "automatic": False,
     "running": False,
@@ -38,6 +43,41 @@ _SYNC_STATUS = {
     "ignored_messages": 0,
     "error": None,
 }
+
+
+_QUEUE_STATUS: dict[str, object] = {"running": False, "queued": 0, "reading_message_id": None,
+                                    "last_read_message_id": None, "last_read_at": None, "error": None}
+
+@dataclass
+class MailboxRuntime:
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    sync: dict = field(default_factory=lambda: dict.fromkeys(_SYNC_STATUS) | {
+        "automatic": False, "running": False, "new_messages": 0,
+        "quotation_messages": 0, "ignored_messages": 0,
+    })
+    queue: dict = field(default_factory=lambda: dict.fromkeys(_QUEUE_STATUS) | {"running": False, "queued": 0})
+
+
+_LEGACY_MAILBOX = MailboxRuntime(_SYNC_LOCK, _SYNC_STATUS, _QUEUE_STATUS)
+
+
+@lru_cache(maxsize=None)
+def _company_runtime(database_url: str) -> MailboxRuntime:
+    return MailboxRuntime()
+
+
+def mailbox_runtime(settings: Settings) -> MailboxRuntime:
+    return _company_runtime(settings.database_url) if settings.company_scope else _LEGACY_MAILBOX
+
+
+def _connection_operation(operation):
+    @wraps(operation)
+    def locked(settings: Settings, *args, **kwargs):
+        if not settings.company_scope:
+            return operation(settings, *args, **kwargs)
+        with mailbox_runtime(settings).lock:
+            return operation(settings, *args, **kwargs)
+    return locked
 
 
 def _ensure_receive_cutoffs(settings: Settings) -> dict[str, str]:
@@ -57,11 +97,12 @@ def _ensure_receive_cutoffs(settings: Settings) -> dict[str, str]:
         return {account.id: account.sync_after_at for account in accounts if account.sync_after_at}
 
 
-def _receive_cutoff_filter(cutoffs: dict[str, str]):
+def _receive_cutoff_filter(cutoffs: dict[str, str], *, inclusive: bool = False):
     if not cutoffs:
         return None
+    received_at = func.coalesce(GmailMessageRow.sent_at, GmailMessageRow.created_at)
     eligible = [and_(GmailMessageRow.account_id == account_id,
-                     func.coalesce(GmailMessageRow.sent_at, GmailMessageRow.created_at) > cutoff)
+                     received_at >= cutoff if inclusive else received_at > cutoff)
                 for account_id, cutoff in cutoffs.items()]
     # Rows without a local Gmail account link are retained for migrated/test data.
     return or_(GmailMessageRow.account_id.is_(None), *eligible)
@@ -82,26 +123,56 @@ def _token_path(settings: Settings) -> Path:
     return path
 
 
-def _write_token_file(token_path: Path, payload: str) -> None:
-    """Swap the token in one step so a reader running alongside never sees a half-written file."""
-    temp = token_path.with_name(f"{token_path.name}.tmp")
-    temp.write_text(payload, encoding="utf-8")
-    os.chmod(temp, 0o600)
-    os.replace(temp, token_path)
+def _write_token_file(token_path: Path, payload: str, *, settings: Settings | None = None) -> None:
+    """Replace the token atomically. Company tokens are encrypted before touching disk."""
+    if settings and settings.company_scope:
+        from .company_gmail import encrypt_token
+        data = encrypt_token(settings, payload)
+    else:
+        data = payload.encode()
+    with NamedTemporaryFile(dir=token_path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.close()
+            os.replace(temporary, token_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+RESET_SUBJECT = "Freight AI Agent password reset code"
+SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+
+
+def _scopes(settings: Settings) -> list[str]:
+    if settings.company_scope:
+        return SCOPES[:1] + ([SEND_SCOPE] if settings.enable_gmail_send else [])
+    return SCOPES
 
 
 def gmail_status(settings: Settings) -> dict:
+    runtime = mailbox_runtime(settings)
     with get_session(settings) as session:
         accounts = session.query(GmailAccountRow).order_by(GmailAccountRow.updated_at.desc()).all()
+    send_ready = settings.enable_gmail_send
+    if settings.company_scope:
+        send_ready = send_ready and _token_path(settings).is_file() and any(
+            row.status == "connected" and SEND_SCOPE in json.loads(row.scopes_json or "[]") for row in accounts)
+    sync_status = dict(runtime.sync)
+    if settings.company_scope:
+        active = next((row for row in accounts if row.status in {"connected", "needs_reconnect"}), None)
+        sync_status["last_successful_sync_at"] = active.last_synced_at if active is not None else None
     return {
         "configured": bool(settings.google_oauth_credentials_path),
-        "accounts": [{"id": row.id, "email": row.email, "status": row.status, "last_synced_at": row.last_synced_at} for row in accounts],
+        "accounts": [{"id": row.id, "email": row.email, "status": row.status, "last_synced_at": row.last_synced_at, "sync_after_at": row.sync_after_at} for row in accounts],
         "stored_authorisation": _token_path(settings).is_file(),
-        "send_enabled": settings.enable_gmail_send,
-        "warning": "Email sending is only permitted through an explicit human-confirmed Draft Review action.",
+        "send_enabled": send_ready,
+        "send_requested": settings.enable_gmail_send,
+        "warning": ("This company mailbox connection is read-only." if settings.company_scope and not send_ready else
+                    "Email sending is only permitted through an explicit human-confirmed Draft Review action."),
         "queue": queue_status(settings),
-        **_SYNC_STATUS,
-        "automatic_status": "running" if _SYNC_STATUS["automatic"] else "stopped",
+        **sync_status,
+        "automatic_status": "running" if runtime.sync["automatic"] else "stopped",
     }
 
 
@@ -112,6 +183,7 @@ def _refresh_failure_message(error: Exception) -> str:
     return f"Google did not accept the stored Gmail authorisation ({type(error).__name__}). Try again in a moment."
 
 
+@_connection_operation
 def gmail_reconnect(settings: Settings) -> dict:
     """Re-attach the mailbox from the stored OAuth token; the operator must not re-consent to Google."""
     token_path = _token_path(settings)
@@ -131,7 +203,7 @@ def gmail_reconnect(settings: Settings) -> dict:
                 time.sleep(1.0)
         if failure is not None:
             raise ValidationFailureError(_refresh_failure_message(failure)) from failure
-        _write_token_file(token_path, credentials.to_json())
+        _write_token_file(token_path, credentials.to_json(), settings=settings)
 
     service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
     try:
@@ -139,6 +211,13 @@ def gmail_reconnect(settings: Settings) -> dict:
     except Exception as exc:
         raise ValidationFailureError("Google refused the stored Gmail authorisation. Authorize the account again.") from exc
     email = str(profile.get("emailAddress") or "").strip()
+    if settings.company_scope:
+        email = email.casefold()
+        with get_session(settings) as session:
+            account = session.query(GmailAccountRow).filter(
+                GmailAccountRow.status.in_(["connected", "needs_reconnect"])).first()
+            if account is None or account.email != email:
+                raise ValidationFailureError("The saved authorization does not match the connected company mailbox. Connect it again.")
     if not email:
         raise ValidationFailureError("Google returned no account address for the stored authorisation.")
     now = utcnow_iso()
@@ -148,11 +227,13 @@ def gmail_reconnect(settings: Settings) -> dict:
             account = GmailAccountRow(id=str(uuid4()), email=email, created_at=now)
             session.add(account)
         account.token_path = str(token_path)
-        account.scopes_json = json.dumps(SCOPES)
+        account.scopes_json = json.dumps(credentials.scopes or []) if settings.company_scope else json.dumps(_scopes(settings))
         account.status = "connected"
         account.updated_at = now
         session.commit()
         account_id = account.id
+    if settings.company_scope:
+        mailbox_runtime(settings).sync["error"] = None
     return {"account_id": account_id, "email": email, "status": "connected"}
 
 
@@ -217,7 +298,8 @@ def _classify_supplier_message(subject: str, body: str, attachments: list[str]) 
     text = " ".join([subject, body, *attachments]).lower()
     quotation_terms = ("quotation", "quote", "offer", "price", "pricing", "freight rate", "tariff", "incoterm", "valid until")
     reply_terms = ("re:", "clarification", "regarding your quotation", "our quotation", "in response to")
-    attachment_ext = any(name.lower().endswith((".pdf", ".xlsx", ".xls", ".doc", ".docx", ".csv", ".txt", ".eml")) for name in attachments)
+    from ..parsers.base import SUPPORTED_EXTENSIONS
+    attachment_ext = any(Path(name).suffix.lower() in SUPPORTED_EXTENSIONS for name in attachments)
     matches = sum(term in text for term in quotation_terms)
     if any(term in text for term in reply_terms) and subject.lower().startswith(("re:", "clarification", "fw:")):
         return "SUPPLIER_QUOTATION_REPLY", 0.82, "Detected a supplier reply to an existing quotation conversation"
@@ -238,26 +320,30 @@ def _sender_address(sender: str) -> str | None:
 
 def gmail_authorization_url(settings: Settings, redirect_uri: str, code_verifier: str) -> dict:
     credentials = _credential_path(settings)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
-    flow = Flow.from_client_secrets_file(str(credentials), scopes=SCOPES, redirect_uri=redirect_uri)
+    flow = Flow.from_client_secrets_file(str(credentials), scopes=_scopes(settings), redirect_uri=redirect_uri,
+                                         code_verifier=code_verifier)
     authorization_url, state = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
+        include_granted_scopes="false" if settings.company_scope else "true",
         prompt="consent",
-        code_challenge=challenge,
-        code_challenge_method="S256",
     )
     return {"authorization_url": authorization_url, "state": state}
 
 
-def gmail_oauth_callback(settings: Settings, code: str, redirect_uri: str, code_verifier: str) -> dict:
+@_connection_operation
+def gmail_oauth_callback(settings: Settings, code: str, redirect_uri: str, code_verifier: str,
+                        *, sync_after_at: str | None = None) -> dict:
     credentials = _credential_path(settings)
-    flow = Flow.from_client_secrets_file(str(credentials), scopes=SCOPES, redirect_uri=redirect_uri)
+    flow = Flow.from_client_secrets_file(str(credentials), scopes=_scopes(settings), redirect_uri=redirect_uri,
+                                         code_verifier=code_verifier)
     try:
-        flow.fetch_token(code=code, code_verifier=code_verifier)
+        flow.fetch_token(code=code, timeout=20)
     except Exception:
         raise ValidationFailureError("Gmail authorization failed or expired. Please start the connection again.")
     credential = flow.credentials
+    if settings.company_scope and (not credential.refresh_token
+            or (credential.granted_scopes is not None and set(credential.granted_scopes) != set(_scopes(settings)))):
+        raise ValidationFailureError("Grant the requested offline Gmail permissions to connect this mailbox.")
 
     try:
         service = build("gmail", "v1", credentials=credential, cache_discovery=False)
@@ -268,22 +354,34 @@ def gmail_oauth_callback(settings: Settings, code: str, redirect_uri: str, code_
     if not email:
         raise ValidationFailureError("Gmail authorization did not return an account email address. Please try again.")
 
+    if settings.company_scope:
+        email = email.strip().casefold()
+        with get_session(settings) as session:
+            active = session.query(GmailAccountRow).filter(
+                GmailAccountRow.status.in_(["connected", "needs_reconnect"])).first()
+            if active is not None and active.email != email:
+                raise ValidationFailureError("Disconnect the current mailbox before connecting a different one.")
     token_path = _token_path(settings)
-    _write_token_file(token_path, credential.to_json())
+    _write_token_file(token_path, credential.to_json(), settings=settings)
     now = utcnow_iso()
     with get_session(settings) as session:
         existing = session.query(GmailAccountRow).filter(GmailAccountRow.email == email).first()
         if existing:
             account = existing
             account.token_path = str(token_path)
-            account.scopes_json = json.dumps(SCOPES)
+            account.scopes_json = json.dumps(_scopes(settings))
             account.status = "connected"
             account.updated_at = now
             account_id = account.id
         else:
             account_id = str(uuid4())
-            session.add(GmailAccountRow(id=account_id, email=email, token_path=str(token_path), scopes_json=json.dumps(SCOPES), status="connected", created_at=now, updated_at=now))
+            session.add(GmailAccountRow(id=account_id, email=email, token_path=str(token_path),
+                scopes_json=json.dumps(_scopes(settings)), status="connected", created_at=now, updated_at=now,
+                sync_after_at=(sync_after_at or (datetime.fromisoformat(now) + timedelta(seconds=1)).isoformat())
+                if settings.company_scope else None))
         session.commit()
+    if settings.company_scope:
+        mailbox_runtime(settings).sync["error"] = None
     return {"account_id": account_id, "email": email, "status": "connected"}
 
 
@@ -291,7 +389,11 @@ def _read_credentials(settings: Settings) -> Credentials:
     token_path = _token_path(settings)
     if not token_path.is_file():
         raise ConfigurationError("Gmail is not connected. Complete OAuth authorization first.")
-    return Credentials.from_authorized_user_file(str(token_path), SCOPES)
+    if settings.company_scope:
+        from .company_gmail import decrypt_token
+        info = json.loads(decrypt_token(settings, token_path))
+        return Credentials.from_authorized_user_info(info, info.get("scopes") or SCOPES[:1])
+    return Credentials.from_authorized_user_file(str(token_path), _scopes(settings))
 
 
 def _header(headers: list[dict], name: str) -> str:
@@ -299,9 +401,22 @@ def _header(headers: list[dict], name: str) -> str:
     return next((str(item.get("value", "")) for item in headers if str(item.get("name", "")).lower() == target), "")
 
 
+def _automated_header(headers: list[dict]) -> bool:
+    submitted = _header(headers, "Auto-Submitted").split(";", 1)[0].strip().casefold()
+    precedence = _header(headers, "Precedence").strip().casefold()
+    return submitted == "auto-replied" or precedence in {"bulk", "junk", "list"}
+
+
 def _body(payload: dict) -> str:
     if payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"] + "==").decode("utf-8", errors="replace")
+        content = base64.urlsafe_b64decode(payload["body"]["data"] + "==").decode("utf-8", errors="replace")
+        if payload.get("mimeType") == "text/html":
+            from ..parsers.eml_parser import _strip_html
+            # Keep inline text on one line, but never import quoted history as a fresh answer.
+            content = re.split(r"""(?is)<(?:blockquote\b|(?:div|span)\b[^>]*\bclass=["'][^"']*\bgmail_(?:quote|signature)\b)""",
+                               content, maxsplit=1)[0]
+            content = _strip_html(re.sub(r"(?is)</?(?:b|i|strong|em|span|a|font)\b[^>]*>", "", content))
+        return content
     parts = payload.get("parts", []) or []
     plain = []
     for part in parts:
@@ -319,16 +434,28 @@ def _body(payload: dict) -> str:
 
 def _attachment_parts(payload: dict) -> list[dict]:
     found: list[dict] = []
-    if payload.get("filename"):
-        found.append(payload)
+    mime = payload.get("mimeType", "").lower()
+    image = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+             "image/heic": ".heic", "image/tiff": ".tiff"}.get(mime)
+    filename = payload.get("filename") or ""
+    if image:
+        disposition = next((h.get("value", "") for h in payload.get("headers", [])
+                            if h.get("name", "").lower() == "content-disposition"), "")
+        if (disposition.lower().startswith("inline") and payload.get("body", {}).get("size", 0) < 16000
+                and re.search(r"logo|signature|icon|spacer", filename, re.I)):
+            return []
+        if not Path(filename).suffix:
+            filename = (filename or "Photo") + image
+    if filename:
+        found.append({**payload, "filename": filename})
     for child in payload.get("parts", []) or []:
         found.extend(_attachment_parts(child))
     return found
 
 
 def _process_quotation_message(settings: Settings, message_id: str, text_content: str, sender: str, subject: str, attachment_paths: list[Path]) -> str | None:
-    from ..db.models import IntakeItemRow, SupplierDatabaseRow, utcnow_iso
-    from ..parsers.base import parse_file
+    from ..db.models import IntakeItemRow, utcnow_iso
+    from ..parsers.base import parse_file, SUPPORTED_EXTENSIONS
 
     with get_session(settings) as session:
         message = session.get(GmailMessageRow, message_id)
@@ -340,7 +467,7 @@ def _process_quotation_message(settings: Settings, message_id: str, text_content
     evidence_path = attachment_paths[0] if attachment_paths else None
     for attachment in attachment_paths:
         attachment_label = attachment_labels.get(attachment.name, attachment.name)
-        if attachment.suffix.lower() in {".pdf", ".xlsx", ".xls", ".docx", ".doc", ".txt", ".eml", ".csv", ".odt", ".rtf", ".pages"}:
+        if attachment.suffix.lower() in SUPPORTED_EXTENSIONS:
             try:
                 if attachment.stat().st_size > settings.max_file_size_mb * 1024 * 1024:
                     raise ValidationFailureError("Attachment exceeds the configured file size limit")
@@ -366,7 +493,13 @@ def _process_quotation_message(settings: Settings, message_id: str, text_content
         stored_path.write_text(parsed_text, encoding="utf-8")
     digest = hashlib.sha256(parsed_text.encode("utf-8")).hexdigest()
     with get_session(settings) as session:
-        existing = session.query(IntakeItemRow).filter(IntakeItemRow.content_sha256 == digest).first()
+        prior = session.query(IntakeItemRow)
+        if settings.company_scope:
+            # Equal offer text can come from different suppliers or mailboxes.
+            prior = prior.filter(IntakeItemRow.gmail_message_id == message_id)
+        else:
+            prior = prior.filter(IntakeItemRow.content_sha256 == digest)
+        existing = prior.first()
         if existing:
             intake_id = existing.id
             if (existing.source_type in {"gmail_body", "gmail_attachment"}
@@ -480,7 +613,8 @@ def _reply_file(settings: Settings, digest: str, text: str) -> Path:
 
 
 def process_inbound_reply(settings: Settings, message_row_id: str,
-                          quotation_id: str | None = None, *, proposal_id: str | None = None) -> str:
+                          quotation_id: str | None = None, *, proposal_id: str | None = None,
+                          retry_unresolved: bool = False) -> str:
     """Resolve the reply first and merge it into the selected current quotation."""
     from .reply_matching import match_reply, reply_targets
     from ..db.models import GmailAttachmentRow
@@ -496,9 +630,15 @@ def process_inbound_reply(settings: Settings, message_row_id: str,
             if quotation_id or proposal_id:
                 raise ValidationFailureError("Only supplier replies can be linked to a quotation")
             return str(message.processing_status)
-        if message.processing_status in {"ready_for_approval", "needs_information",
+        retrying = retry_unresolved and message.processing_status == "needs_information" and not manual_link
+        if not retrying and message.processing_status in {"reply_processed", "ready_for_approval", "needs_information",
                                           "reply_merged", "draft_ready", "reply_needs_review"}:
             return str(message.processing_status)
+        if settings.company_scope and not manual_link and not retrying:
+            from .comparison_followup import receive_followup
+            if receive_followup(session,message,settings):
+                session.commit()
+                return "reply_processed"
         candidates = reply_targets(session, message)
         if quotation_id or proposal_id:
             target = next((item for item in candidates if item.linkable and (
@@ -508,6 +648,8 @@ def process_inbound_reply(settings: Settings, message_row_id: str,
                 raise ValidationFailureError("The selected quotation is no longer available in this mailbox")
         else:
             target = match_reply(message, candidates)
+        if retrying and (target is None or not target.proposal_id):
+            return str(message.processing_status)  # A retry must not relink an ambiguous historical answer.
         if target is None:
             message.processing_status = "reply_needs_linking"
             session.commit()
@@ -536,7 +678,8 @@ def process_inbound_reply(settings: Settings, message_row_id: str,
         reply_text = "\n\n".join(part for part in parts if part.strip())
         from .destination_proposals import process_reply
         outcome = process_reply(settings, proposal_id, message_row_id, reply_text,
-                                source_name=", ".join(source_names), manual_link=manual_link)
+                                source_name=", ".join(source_names), manual_link=manual_link,
+                                retry_unresolved=retrying)
         return str(outcome.get("status") or "needs_information")
 
     from .replies import import_supplier_reply
@@ -614,7 +757,8 @@ def ensure_message_quotation(settings: Settings, message_row_id: str) -> str | N
             return None
         attachments = session.query(GmailAttachmentRow).filter(GmailAttachmentRow.message_id == message_row_id).all()
         attachment_paths = [Path(attachment.stored_path) for attachment in attachments if attachment.stored_path and Path(attachment.stored_path).is_file()]
-        text_content = "\n".join(part for part in (message.subject, message.body_text) if part)
+        from .replies import _new_reply_text
+        text_content = "\n".join(part for part in (message.subject, _new_reply_text(message.body_text or "")) if part)
     return _process_quotation_message(settings, message_row_id, text_content, message.sender, message.subject, attachment_paths)
 
 
@@ -675,7 +819,7 @@ def gmail_message_detail(settings: Settings, message_row_id: str) -> dict:
             "name": name_for_message(session, message_row_id),
             "gmail_message_id": message.gmail_message_id,
             "gmail_thread_id": message.gmail_thread_id,
-            "sender": message.sender,
+            "sender": message.sender, "recipients": json.loads(message.recipients_json or "[]"),
             "subject": message.subject,
             "body_text": message.body_text,
             "classification": message.classification,
@@ -708,14 +852,43 @@ def gmail_message_detail(settings: Settings, message_row_id: str) -> dict:
     return payload
 
 
+def _company_message_key(account_id: str, provider_id: str) -> str:
+    return f"{account_id}:{provider_id}"
+
+
+def _sync_messages(service, settings: Settings, limit: int, query: str | None, account_id: str):
+    """Skip imported IDs across pages so a full first page cannot stall company intake."""
+    messages = service.users().messages()
+    params = {"userId": "me", "maxResults": limit, "labelIds": ["INBOX"]}
+    if query:
+        params["q"] = query
+    while True:
+        response = messages.list(**params).execute()
+        batch = response.get("messages", [])
+        if not settings.company_scope:
+            yield from batch
+            return
+        with get_session(settings) as session:
+            seen = {row[0] for row in session.query(GmailMessageRow.gmail_message_id).filter(
+                GmailMessageRow.gmail_message_id.in_([_company_message_key(account_id, item["id"]) for item in batch])).all()}
+        yield from (item for item in batch if _company_message_key(account_id, item["id"]) not in seen)
+        if not response.get("nextPageToken"):
+            return
+        params["pageToken"] = response["nextPageToken"]
+
+
 def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None = None) -> dict:
-    if not _SYNC_LOCK.acquire(blocking=False):
-        return {**_SYNC_STATUS, "status": "sync_already_running", "imported": 0, "discovered": 0}
-    _SYNC_STATUS["running"] = True
+    runtime = mailbox_runtime(settings)
+    sync = runtime.sync
+    if not runtime.lock.acquire(blocking=False):
+        return {**sync, "status": "sync_already_running", "imported": 0, "discovered": 0}
+    sync["running"] = True
     try:
         credentials = _read_credentials(settings)
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(Request())
+            if settings.company_scope:
+                _write_token_file(_token_path(settings), credentials.to_json(), settings=settings)
         service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
         _ensure_receive_cutoffs(settings)
         with get_session(settings) as session:
@@ -723,6 +896,13 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
             if account is None:
                 raise ConfigurationError("No connected Gmail account found")
             account_id = account.id
+            expected_mailbox = account.email
+
+        profile = None
+        if settings.company_scope:
+            profile = service.users().getProfile(userId="me").execute()
+            if str(profile.get("emailAddress") or "").strip().casefold() != expected_mailbox:
+                raise ValidationFailureError("Gmail credentials do not match the connected company mailbox.")
 
         with get_session(settings) as session:
             account_row = session.get(GmailAccountRow, account_id)
@@ -732,43 +912,52 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
         window_days = backfill_days if backfill_days is not None else settings.gmail_backfill_days
         if sync_after_at:
             cutoff = datetime.fromisoformat(sync_after_at).timestamp()
-            query = f"after:{int(cutoff)}"
+            # Gmail applies a strict lower bound. Company intake rechecks the
+            # inclusive boundary on each received message.
+            query = f"after:{int(cutoff) - int(bool(settings.company_scope))}"
         else:
             query = f"newer_than:{window_days}d" if not account_history_id else None
-        request = service.users().messages().list(userId="me", maxResults=max(1, min(limit, 100)), labelIds=["INBOX"])
-        if query:
-            request = service.users().messages().list(userId="me", maxResults=max(1, min(limit, 100)), labelIds=["INBOX"], q=query)
-        response = request.execute()
+        page_size = max(1, min(limit, 100))
+        summaries = list(islice(_sync_messages(service, settings, page_size, query, account_id), page_size))
         imported = 0
         quotation_count = 0
         ignored_count = 0
-        discovered = len(response.get("messages", []))
+        discovered = len(summaries)
         now = utcnow_iso()
         attachment_dir = settings.workspace_dir.resolve() / "gmail_attachments"
         attachment_dir.mkdir(parents=True, exist_ok=True)
 
-        for summary in response.get("messages", []):
+        for summary in summaries:
             gmail_message_id = summary["id"]
+            local_message_key = _company_message_key(account_id, gmail_message_id) if settings.company_scope else gmail_message_id
             with get_session(settings) as session:
-                if session.query(GmailMessageRow).filter(GmailMessageRow.gmail_message_id == gmail_message_id).first():
+                if session.query(GmailMessageRow).filter(GmailMessageRow.gmail_message_id == local_message_key).first():
                     continue
             full = service.users().messages().get(userId="me", id=gmail_message_id, format="full").execute()
             headers = full.get("payload", {}).get("headers", [])
+            if (_header(headers, "X-Freight-Account") == "password-reset"
+                    or _header(headers, "subject") == RESET_SUBJECT):
+                continue
             body_text = _body(full.get("payload", {}))
             sender = _header(headers, "from")
             recipients_json = json.dumps([value for value in (_header(headers, "to"), _header(headers, "cc")) if value])
             subject = _header(headers, "subject")
             attachment_paths: list[Path] = []
             attachment_names: list[str] = []
+            attachment_meta = []
             sent_at = _message_sent_at(full, headers)
+            if settings.company_scope and sync_after_at:
+                if not sent_at or datetime.fromisoformat(sent_at) < datetime.fromisoformat(sync_after_at):
+                    continue
 
             for part in _attachment_parts(full.get("payload", {})):
                 filename = part.get("filename")
                 attachment_id = part.get("body", {}).get("attachmentId")
-                if not filename or not attachment_id:
-                    continue
-                attachment = service.users().messages().attachments().get(userId="me", messageId=gmail_message_id, id=attachment_id).execute()
-                data = attachment.get("data")
+                data = part.get("body", {}).get("data")
+                if not data and attachment_id:
+                    attachment = service.users().messages().attachments().get(
+                        userId="me", messageId=gmail_message_id, id=attachment_id).execute()
+                    data = attachment.get("data")
                 if not data:
                     continue
                 bytes_value = base64.urlsafe_b64decode(data + "==")
@@ -778,19 +967,26 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
                 stored_path.write_bytes(bytes_value)
                 attachment_paths.append(stored_path)
                 attachment_names.append(safe_name)
+                attachment_meta.append((attachment_id or "", part.get("mimeType") or "application/octet-stream"))
 
-            classification, confidence, reason = _classify_supplier_message(subject, body_text, attachment_names)
+            classification, _, _ = _classify_supplier_message(subject, body_text, attachment_names)
             with get_session(settings) as session:
                 thread_id = full.get("threadId")
                 prior_thread = session.query(GmailMessageRow).filter(GmailMessageRow.gmail_thread_id == thread_id,
                     GmailMessageRow.account_id == account_id,
                     GmailMessageRow.classification.in_(QUOTATION_CLASSIFICATIONS)).first() if thread_id else None
-                if prior_thread and subject.casefold().startswith("re:"):
-                    classification, confidence, reason = "SUPPLIER_QUOTATION_REPLY", 0.95, "Reply in a known quotation thread"
+                from .comparison_followup import followup_target
+                if settings.company_scope and followup_target(session,account_id,thread_id,sender):
+                    classification = "SUPPLIER_QUOTATION_REPLY"
+                elif prior_thread and subject.casefold().startswith("re:"):
+                    classification = "SUPPLIER_QUOTATION_REPLY"
+            automated = _automated_header(headers)
+            if automated:
+                classification = "NON_QUOTATION"
             source_hash = hashlib.sha256((sender + "\n" + subject + "\n" + body_text).encode("utf-8")).hexdigest()
             row_id = str(uuid4())
             with get_session(settings) as session:
-                message = GmailMessageRow(id=row_id, gmail_message_id=gmail_message_id,
+                message = GmailMessageRow(id=row_id, gmail_message_id=local_message_key,
                     gmail_thread_id=full.get("threadId"), account_id=account_id,
                     sender=sender, recipients_json=recipients_json, subject=subject,
                     body_text=body_text if classification != "NON_QUOTATION" else "",
@@ -799,11 +995,13 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
                     source_hash=source_hash, created_at=now)
                 session.add(message)
                 session.flush()
-                for stored_path, attachment_name in zip(attachment_paths, attachment_names):
+                if automated:
+                    from . import draft_policy
+                    draft_policy.audit(session, message.id, draft_policy.skip("automated_header"))
+                for stored_path, attachment_name, (part_id, mime) in zip(attachment_paths, attachment_names, attachment_meta):
                     stored_hash = hashlib.sha256(stored_path.read_bytes()).hexdigest()
                     session.add(GmailAttachmentRow(id=str(uuid4()), message_id=row_id,
-                        gmail_attachment_id=next((p.get("body", {}).get("attachmentId", "") for p in (full.get("payload", {}).get("parts", []) or []) if p.get("filename") == attachment_name), ""),
-                        filename=attachment_name, mime_type="application/octet-stream", size_bytes=stored_path.stat().st_size,
+                        gmail_attachment_id=part_id, filename=attachment_name, mime_type=mime, size_bytes=stored_path.stat().st_size,
                         source_hash=stored_hash, stored_path=str(stored_path.resolve()), created_at=now))
                 session.commit()
             imported += 1
@@ -813,31 +1011,41 @@ def gmail_sync(settings: Settings, limit: int = 100, backfill_days: int | None =
                 ignored_count += 1
                 # Keep only synchronization identity and minimum state for unrelated mail; body was deliberately omitted above.
 
-        try:
-            repair_message_timestamps(settings, service)
-        except Exception as exc:  # noqa: BLE001 — display stamps must never fail a sync
-            logger.warning("timestamp repair skipped: %s", type(exc).__name__)
-
-        profile = service.users().getProfile(userId="me").execute()
+        if not settings.company_scope:
+            try:
+                repair_message_timestamps(settings, service)
+            except Exception as exc:  # noqa: BLE001 — display stamps must never fail a sync
+                logger.warning("timestamp repair skipped: %s", type(exc).__name__)
+        profile = profile or service.users().getProfile(userId="me").execute()
         with get_session(settings) as session:
             account_row = session.get(GmailAccountRow, account_id)
             account_row.last_synced_at = now
             account_row.history_id = str(profile.get("historyId") or account_row.history_id or "") or None
             session.commit()
-        _SYNC_STATUS.update({"running": False, "last_successful_sync_at": now, "new_messages": imported,
+        sync.update({"running": False, "last_successful_sync_at": now, "new_messages": imported,
                              "quotation_messages": quotation_count, "ignored_messages": ignored_count,
                              "error": None})
         if discovered == 0:
-            _SYNC_STATUS["error"] = None
+            sync["error"] = None
         return {"status": "succeeded", "imported": imported, "discovered": discovered,
                 "quotation_messages": quotation_count, "ignored_messages": ignored_count,
                 "message": "No new quotation emails found" if quotation_count == 0 else f"{quotation_count} quotation email(s) found"}
     except Exception as exc:
-        _SYNC_STATUS["running"] = False
-        _SYNC_STATUS["error"] = str(exc)[:500]
+        sync["running"] = False
+        if settings.company_scope:
+            if (isinstance(exc, RefreshError) and "invalid_grant" in str(exc).casefold()) or (
+                    isinstance(exc, HttpError) and exc.resp.status == 401):
+                with get_session(settings) as session:
+                    session.query(GmailAccountRow).filter_by(status="connected").update({"status": "needs_reconnect"})
+                    session.commit()
+                sync["error"] = "Gmail authorization expired or was revoked. Reconnect the mailbox."
+            else:
+                sync["error"] = "Gmail sync failed. Try again or check the mailbox connection."
+            raise ValidationFailureError(sync["error"]) from None
+        sync["error"] = str(exc)[:500]
         raise
     finally:
-        _SYNC_LOCK.release()
+        runtime.lock.release()
 
 
 def sync_and_read_gmail(settings: Settings, limit: int) -> dict:
@@ -855,18 +1063,30 @@ def gmail_inbox(settings: Settings, limit: int = 100) -> list[dict]:
     with get_session(settings) as session:
         query = session.query(GmailMessageRow).filter(
             GmailMessageRow.classification.in_(["NEW_QUOTATION", "SUPPLIER_QUOTATION_REPLY", "UNCERTAIN"]))
-        cutoff_filter = _receive_cutoff_filter(cutoffs)
+        cutoff_filter = _receive_cutoff_filter(cutoffs, inclusive=bool(settings.company_scope))
         if cutoff_filter is not None:
             query = query.filter(cutoff_filter)
         rows = query.order_by(GmailMessageRow.created_at.desc()).limit(max(1, min(limit, 100))).all()
-        attachments = session.query(GmailAttachmentRow).filter(GmailAttachmentRow.message_id.in_([row.id for row in rows])).all() if rows else []
+        if not rows:
+            return []
         from ..db.models import IntakeItemRow, QuotationRow
-        intake_by_message = {item.gmail_message_id: item for item in session.query(IntakeItemRow).filter(
-            IntakeItemRow.gmail_message_id.in_([row.id for row in rows])).all()} if rows else {}
-        quote_by_intake = {quote.intake_item_id: quote for quote in session.query(QuotationRow).filter(
-            QuotationRow.intake_item_id.in_([item.id for item in intake_by_message.values()])).all()} if intake_by_message else {}
-        from .quotation_naming import name_for_message
-        labels = {row.id: name_for_message(session, row.id) for row in rows}
+        from .quotation_naming import names_for_intakes, quotation_name, sender_label
+
+        message_ids = [row.id for row in rows]
+        attachments = session.query(GmailAttachmentRow.message_id, GmailAttachmentRow.filename).filter(
+            GmailAttachmentRow.message_id.in_(message_ids)).all()
+        intake_by_message = {}
+        for item in session.query(IntakeItemRow.id, IntakeItemRow.gmail_message_id,
+                                  IntakeItemRow.classification_reason).filter(
+                IntakeItemRow.gmail_message_id.in_(message_ids)).order_by(IntakeItemRow.created_at, IntakeItemRow.id):
+            intake_by_message.setdefault(item.gmail_message_id, item)
+        intake_ids = [item.id for item in intake_by_message.values()]
+        quote_ids = {}
+        if intake_ids:
+            for intake_id, quote_id in session.query(QuotationRow.intake_item_id, QuotationRow.id).filter(
+                    QuotationRow.intake_item_id.in_(intake_ids)).order_by(QuotationRow.created_at, QuotationRow.id):
+                quote_ids.setdefault(intake_id, quote_id)
+        labels = names_for_intakes(session, intake_ids)
         from .reply_matching import reply_targets
         link_options = {
             row.id: [{"proposal_id": target.proposal_id, "quotation_id": target.quotation_id,
@@ -874,29 +1094,33 @@ def gmail_inbox(settings: Settings, limit: int = 100) -> list[dict]:
                      for target in reply_targets(session, row) if target.linkable]
             for row in rows if row.processing_status == "reply_needs_linking"
         }
-    counts: dict[str, int] = {}
     names: dict[str, list[str]] = {}
     for attachment in attachments:
-        counts[attachment.message_id] = counts.get(attachment.message_id, 0) + 1
         names.setdefault(attachment.message_id, []).append(attachment.filename)
-    return [{"id": row.id, "name": labels.get(row.id), "gmail_message_id": row.gmail_message_id,
-             "gmail_thread_id": row.gmail_thread_id,
-             "sender": row.sender, "subject": row.subject, "classification": row.classification,
-             "processing_status": row.processing_status, "sent_at": row.sent_at,
-             "body_preview": row.body_text[:300], "intake_id": intake_by_message.get(row.id).id if intake_by_message.get(row.id) else None,
-             "quotation_id": quote_by_intake.get(intake_by_message[row.id].id).id if intake_by_message.get(row.id) and quote_by_intake.get(intake_by_message[row.id].id) else None,
-             "attachment_count": counts.get(row.id, 0),
-             "attachment_names": names.get(row.id, []),
-             "reply_link_options": link_options.get(row.id, []),
-             "diagnostic": intake_by_message.get(row.id).classification_reason if intake_by_message.get(row.id) else None,
-             "created_at": row.created_at} for row in rows]
+    messages = []
+    for row in rows:
+        intake = intake_by_message.get(row.id)
+        intake_id = intake.id if intake else None
+        label = labels.get(intake_id) or quotation_name(
+            supplier=sender_label(row.sender), fallback=row.subject or "Quotation email")
+        files = names.get(row.id, [])
+        messages.append({
+            "id": row.id, "name": label, "gmail_message_id": row.gmail_message_id,
+            "gmail_thread_id": row.gmail_thread_id, "sender": row.sender, "subject": row.subject,
+            "classification": row.classification, "processing_status": row.processing_status,
+            "sent_at": row.sent_at, "body_preview": row.body_text[:300],
+            "intake_id": intake_id, "quotation_id": quote_ids.get(intake_id),
+            "attachment_count": len(files), "attachment_names": files,
+            "reply_link_options": link_options.get(row.id, []),
+            "diagnostic": intake.classification_reason if intake else None, "created_at": row.created_at,
+        })
+    return messages
 
 
 QUEUE_STATUSES = ("received", "pending", "queued", "supplier_reply_pending")
 QUOTATION_CLASSIFICATIONS = ("NEW_QUOTATION", "SUPPLIER_QUOTATION_REPLY", "UNCERTAIN")
 QUEUE_IDLE_POLL_SECONDS = 4
-_QUEUE_STATUS: dict[str, object] = {"running": False, "queued": 0, "reading_message_id": None,
-                                    "last_read_message_id": None, "last_read_at": None, "error": None}
+
 
 
 def _set_message_status(settings: Settings, message_row_id: str, status: str) -> None:
@@ -914,9 +1138,12 @@ def _claim_next_queued(settings: Settings) -> str | None:
         query = session.query(GmailMessageRow).filter(
             GmailMessageRow.classification.in_(QUOTATION_CLASSIFICATIONS),
             GmailMessageRow.processing_status.in_(QUEUE_STATUSES))
-        cutoff_filter = _receive_cutoff_filter(cutoffs)
+        cutoff_filter = _receive_cutoff_filter(cutoffs, inclusive=bool(settings.company_scope))
         if cutoff_filter is not None:
             query = query.filter(cutoff_filter)
+        if settings.company_scope:
+            query = query.join(GmailAccountRow, GmailAccountRow.id == GmailMessageRow.account_id).filter(
+                GmailAccountRow.status == "connected")
         row = query.order_by(GmailMessageRow.sent_at.is_(None), GmailMessageRow.sent_at.asc(),
                    GmailMessageRow.created_at.asc(), GmailMessageRow.id.asc()).first()
         if row is None:
@@ -934,6 +1161,17 @@ def _read_queued_message(settings: Settings, message_row_id: str) -> str:
     with get_session(settings) as session:
         message = session.get(GmailMessageRow, message_row_id)
         classification = message.classification if message else None
+        if message:
+            from . import draft_policy
+            from .replies import _new_reply_text
+            reason = draft_policy.routine_reason(message.sender or "", message.subject or "",
+                _new_reply_text(message.body_text or ""),
+                attachment=session.query(GmailAttachmentRow).filter_by(message_id=message_row_id).first() is not None)
+            if reason:
+                message.processing_status = "ignored"
+                draft_policy.audit(session, message.id, draft_policy.skip(reason))
+                session.commit()
+                return "ignored"
     if classification == "SUPPLIER_QUOTATION_REPLY":
         return process_inbound_reply(settings, message_row_id)
     intake_id = ensure_message_quotation(settings, message_row_id)
@@ -948,17 +1186,19 @@ def read_one_queued_message(settings: Settings) -> str | None:
     message_row_id = _claim_next_queued(settings)
     if message_row_id is None:
         return None
-    _QUEUE_STATUS["reading_message_id"] = message_row_id
+    queue = mailbox_runtime(settings).queue
+    queue["reading_message_id"] = message_row_id
     try:
         status = _read_queued_message(settings, message_row_id)
-        _QUEUE_STATUS.update({"last_read_message_id": message_row_id, "last_read_at": utcnow_iso(), "error": None})
+        queue.update({"last_read_message_id": message_row_id, "last_read_at": utcnow_iso(), "error": None})
         logger.info("background reader completed %s: %s", message_row_id, status)
     except Exception as exc:  # noqa: BLE001 — one unreadable email must not stall the queue
-        logger.warning("background reader failed for %s: %s", message_row_id, type(exc).__name__, exc_info=True)
+        logger.warning("background reader failed for %s: %s", message_row_id, type(exc).__name__,
+                       exc_info=not settings.company_scope)
         _set_message_status(settings, message_row_id, "extraction_failed")
-        _QUEUE_STATUS["error"] = (f"{type(exc).__name__}: the reading stopped before it finished.")
+        queue["error"] = (f"{type(exc).__name__}: the reading stopped before it finished.")
     finally:
-        _QUEUE_STATUS["reading_message_id"] = None
+        queue["reading_message_id"] = None
     return message_row_id
 
 
@@ -970,13 +1210,13 @@ def queue_status(settings: Settings) -> dict:
             GmailMessageRow.classification.in_(QUOTATION_CLASSIFICATIONS),
             GmailMessageRow.processing_status.in_(QUEUE_STATUSES))
         reading_query = session.query(GmailMessageRow).filter(GmailMessageRow.processing_status == "analyzing")
-        cutoff_filter = _receive_cutoff_filter(cutoffs)
+        cutoff_filter = _receive_cutoff_filter(cutoffs, inclusive=bool(settings.company_scope))
         if cutoff_filter is not None:
             queued_query = queued_query.filter(cutoff_filter)
             reading_query = reading_query.filter(cutoff_filter)
         queued = queued_query.count()
         reading = reading_query.count()
-    return {**_QUEUE_STATUS, "queued": queued, "reading": reading}
+    return {**mailbox_runtime(settings).queue, "queued": queued, "reading": reading}
 
 
 def _requeue_interrupted(settings: Settings) -> None:
@@ -990,9 +1230,10 @@ def _requeue_interrupted(settings: Settings) -> None:
 
 def start_background_reader(settings: Settings, stop_event: threading.Event) -> threading.Thread:
     _requeue_interrupted(settings)
+    queue = mailbox_runtime(settings).queue
 
     def reader() -> None:
-        _QUEUE_STATUS["running"] = True
+        queue["running"] = True
         while not stop_event.is_set():
             try:
                 handled = read_one_queued_message(settings)
@@ -1001,7 +1242,7 @@ def start_background_reader(settings: Settings, stop_event: threading.Event) -> 
                 handled = None
             if handled is None:
                 stop_event.wait(QUEUE_IDLE_POLL_SECONDS)
-        _QUEUE_STATUS["running"] = False
+        queue["running"] = False
 
     thread = threading.Thread(target=reader, name="gmail-background-reader", daemon=True)
     thread.start()
@@ -1009,15 +1250,22 @@ def start_background_reader(settings: Settings, stop_event: threading.Event) -> 
 
 
 def start_background_monitor(settings: Settings, stop_event: threading.Event) -> threading.Thread:
-    _SYNC_STATUS["automatic"] = True
-    _SYNC_STATUS["next_sync_at"] = utcnow_iso()
+    sync = mailbox_runtime(settings).sync
+    sync["automatic"] = True
+    sync["next_sync_at"] = utcnow_iso()
     start_background_reader(settings, stop_event)
 
     def monitor() -> None:
         while not stop_event.is_set():
-            with get_session(settings) as session:
-                connected = session.query(GmailAccountRow).filter(GmailAccountRow.status == "connected").count() > 0
-            if not connected and settings.project_oauth_token_path.is_file():
+            try:
+                with get_session(settings) as session:
+                    connected = session.query(GmailAccountRow).filter(GmailAccountRow.status == "connected").count() > 0
+            except Exception as exc:
+                logger.warning("Gmail mailbox status unavailable: %s", type(exc).__name__)
+                sync["error"] = "Mailbox status unavailable. Retrying automatically."
+                stop_event.wait(settings.gmail_sync_interval_seconds)
+                continue
+            if not settings.company_scope and not connected and settings.project_oauth_token_path.is_file():
                 try:
                     gmail_reconnect(settings)
                     connected = True
@@ -1027,16 +1275,22 @@ def start_background_monitor(settings: Settings, stop_event: threading.Event) ->
                 try:
                     gmail_sync(settings)
                 except Exception as exc:
-                    _SYNC_STATUS["error"] = str(exc)[:500]
+                    if settings.company_scope:
+                        sync["error"] = sync.get("error") or "Gmail sync failed. Retrying automatically."
+                    else:
+                        sync["error"] = str(exc)[:500]
             next_sync = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=settings.gmail_sync_interval_seconds)
-            _SYNC_STATUS["next_sync_at"] = next_sync.isoformat()
+            sync["next_sync_at"] = next_sync.isoformat()
             stop_event.wait(settings.gmail_sync_interval_seconds)
+        sync["automatic"] = False
+        sync["next_sync_at"] = None
 
     thread = threading.Thread(target=monitor, name="gmail-background-monitor", daemon=True)
     thread.start()
     return thread
 
 
+@_connection_operation
 def gmail_disconnect(settings: Settings, account_id: str) -> dict:
     token_path = _token_path(settings)
     now = utcnow_iso()
@@ -1044,9 +1298,16 @@ def gmail_disconnect(settings: Settings, account_id: str) -> dict:
         account = session.get(GmailAccountRow, account_id)
         if account is None:
             raise ValidationFailureError("Gmail account not found")
+        remove_token = not settings.company_scope or account.status in {"connected", "needs_reconnect"}
         account.status = "disconnected"
+        if settings.company_scope:
+            account.token_path = None
         account.updated_at = now
         session.commit()
-    if token_path.is_file():
-        token_path.unlink()
+    if remove_token:
+        token_path.unlink(missing_ok=True)
+        if settings.company_scope:
+            runtime = mailbox_runtime(settings)
+            runtime.sync.update(error=None, last_successful_sync_at=None, new_messages=0,
+                                quotation_messages=0, ignored_messages=0)
     return {"status": "disconnected", "account_id": account_id}

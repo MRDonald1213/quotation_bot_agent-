@@ -49,11 +49,16 @@ def test_selection_and_reopen_are_scoped_to_the_linked_shipment(settings):
         assert chosen["decision"]["selected_id"] == "A"
         assert list(chosen["decision"]["archived"]) == ["B"]
         assert unrelated["decision"] is None
+        from freight_agent.services.comparison_decisions import archived_offer_ids
+        with get_session(settings) as session:
+            assert archived_offer_ids(session) == {"B"}
         assert client.post(path, json=selection).status_code == 400
         link = {"action": "link", "proposal_id": "D", "shipment_id": shipments[0]}
         assert client.post(path, json=link).status_code == 400
         reopen = {"action": "reopen", "shipment_id": shipments[0], "revision": chosen["revision"]}
         assert client.post(path, json=reopen).json()["groups"][0]["decision"] is None
+        with get_session(settings) as session:
+            assert not archived_offer_ids(session)
         assert client.post(path, json=reopen).status_code == 400
         assert client.post(path, json=link).status_code == 200
         assert client.post(path, json=selection).status_code == 400
@@ -72,6 +77,9 @@ def test_comparison_can_create_a_request_and_explain_verified_recommendations(se
         response = client.post(path, json=payload)
         assert response.status_code == 200
         shipment_id = response.json()["created_shipment_id"]
+        assert response.json()["request_details"][shipment_id] == {
+            "reference": "RFQ-100", "origin": "Baku", "destination": "Hamburg", "cargo": "Parts",
+        }
         assert response.json()["shipments"] == [{"id": shipment_id, "label": "RFQ-100 · Baku → Hamburg"}]
         assert client.post(path, json=payload).status_code == 400
 

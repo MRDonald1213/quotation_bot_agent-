@@ -9,7 +9,6 @@ from decimal import Decimal
 import pycountry
 from sqlalchemy.exc import IntegrityError
 
-from ..db.engine import get_session
 from ..db.repositories import Repos
 from ..config import Settings
 from ..domain.enums import DeliveryScope, ShipmentStatus
